@@ -1,7 +1,11 @@
 # TODO
 
-- [ ] **The port to 0.2 waits on a GPU route** that 0.2 does not have yet: vexelray-gui's
-      [device-feed.md](../../vexelray-gui/docs/plans/device-feed.md) (steps 2 and 4; the port is its step 5). The stack is
+- [ ] **The port to 0.2, rigid demo first**: vexelray-gui's
+      [device-feed.md](../../vexelray-gui/docs/plans/device-feed.md) step 5. Its GPU route is built (steps 2 and 4a–4d,
+      by 2026-11-15: `Feeds.buffers` makes slots a producer on the lent queue writes, and a `TechniqueView` binds them),
+      and so is what the producer needs from SupirVast (2026-11-17): `Accelerator.borrow` runs kernels against a feed
+      slot's `VkBuffer` and `Accelerator.borrowTimeline` signals the feed's timeline, both left to the feed to free.
+      Still to build with it, in vexelray: `Drawn.blend` (device-feed open question 4). The stack is
       at `0.2.0-SNAPSHOT` since 2026-11-14, and **the two demos are out of the default build until then**: the root
       pom's `demos` profile holds them, `mvn install -Pdemos` builds them (and fails), and moving them back into
       `vexelray-sim-fluid`'s and `vexelray-sim-rigid`'s `<modules>` is part of the port. Everything but the two demos
