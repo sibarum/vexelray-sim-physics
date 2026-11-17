@@ -22,7 +22,8 @@ import dev.vexelray.vulkan.present.SampledColorTarget;
  * origin; this view turns that into the simulation's own coordinates, in metres, and the shader works there.
  *
  * <p>Main thread only, as Vulkan is. The target is minted by the application, which closes it; the pipelines, one a
- * shape made as it is first drawn, and the bindings are this view's.
+ * shape made as it is first drawn, and the bindings are this view's. A shape's fragment shader is generated on a thread
+ * of its own ({@link FragmentShaders}), and until it is ready a frame of that shape draws nothing new.
  */
 public final class RigidView implements AutoCloseable {
 
@@ -36,6 +37,7 @@ public final class RigidView implements AutoCloseable {
     /** The bindings of the generation drawn last, one a slot, made as each slot is first drawn. */
     private final BoundStorageBuffer[] slots = new BoundStorageBuffer[ShownRing.SLOTS];
     private long generation;
+    private final FragmentShaders shaders = new FragmentShaders();
 
     /**
      * @param node   where the picture is shown; sized by layout, and the picture scales into it
@@ -56,9 +58,12 @@ public final class RigidView implements AutoCloseable {
      * @param squash how much each sphere is squashed by what presses it, as {@link Picture#push} takes it
      */
     public void show(GuiApp app, ShownRing.Frame frame, float alpha, double squash) {
-        BoundStorageBuffer slot = bind(app, frame);
-        GraphicsPipeline pipeline = pipeline(frame.generation().shape(), slot);
         ShownRing.Generation g = frame.generation();
+        if (!pipelines.containsKey(g.shape()) && shaders.ready(g.shape()) == null) {
+            return;   // the shape's shader is still being made, off this thread; the picture keeps what it had
+        }
+        BoundStorageBuffer slot = bind(app, frame);
+        GraphicsPipeline pipeline = pipeline(g.shape(), slot);
         double[] extent = {g.extent(0), g.extent(1), g.extent(2)};
         double longest = Math.max(extent[0], Math.max(extent[1], extent[2]));
         double scale = longest / 2;                       // metres per orbit unit
@@ -103,11 +108,21 @@ public final class RigidView implements AutoCloseable {
         return slot;
     }
 
-    /** The pipeline that draws {@code shape}, made the first time that shape is drawn. */
+    /**
+     * Starts making {@code shape}'s shader off the drawing thread, so that the first {@link #show} of it does not wait
+     * for it: for a caller that knows the shape before its first step is finished. {@link #show} asks for it anyway.
+     */
+    public void prepare(ShownRing.Shape shape) {
+        shaders.request(shape);
+    }
+
+    /**
+     * The pipeline that draws {@code shape}, made the first time that shape is drawn, from the shader made off this
+     * thread. The driver's compile of it is still on this one.
+     */
     private GraphicsPipeline pipeline(ShownRing.Shape shape, BoundStorageBuffer slot) {
         return pipelines.computeIfAbsent(shape, s -> target.pipelineFor(Fullscreen.triangleVertexWithUvSpirv(),
-                Fullscreen.ENTRY_POINT, s == ShownRing.Shape.BOXES ? BoxShader.fragmentSpirv()
-                        : SphereShader.fragmentSpirv(), "main", Picture.PUSH_BYTES,
+                Fullscreen.ENTRY_POINT, shaders.ready(s), "main", Picture.PUSH_BYTES,
                 new long[] {slot.descriptorSetLayout()}));
     }
 

@@ -424,13 +424,13 @@ contacts a step unsolved on the pile of 4096.
       readings, but the dropdown still shows the backend that was asked for. On llvmpipe it reads *This GPU* while the
       physics runs on the CPU. Make the dropdown show what is actually running, or mark the unavailable entries, so
       the control and the readings agree.
-- [ ] **The picture's pipeline is compiled on the drawing thread.** `RigidView.show` builds the picture's graphics
-      pipeline the first time a frame needs it, on the main thread: the fragment shader's SPIR-V, generated in Java
-      (about 260 ms the first time on the VM, 11 ms after), and the driver's compile of it (most of the rest; on
-      llvmpipe the first frame held the main thread for about 890 ms in all). Both can happen elsewhere: generate the
-      SPIR-V on a lane as soon as the shape is known (it is pure), and create the pipeline off the main thread once
-      `ViewportTarget.pipelineFor` is known to be safe there (`vkCreateGraphicsPipelines` is; what the target holds
-      may not be), drawing nothing new until it is ready. Real GPUs feel it less, but every one pays it.
+- [ ] **The picture's pipeline is compiled by the driver on the drawing thread.** The fragment shader's SPIR-V is
+      generated on a thread of its own (`FragmentShaders`; `RigidView.prepare` starts it before the first step, and a
+      frame draws nothing new until it is made), but `RigidView.show` still creates the graphics pipeline from it on the
+      main thread the first time a shape is drawn, and the driver's compile was most of the 890 ms the first frame held
+      the main thread on llvmpipe. Create it off the main thread once `ViewportTarget.pipelineFor` is known to be safe
+      there (vexelray-gui: `vkCreateGraphicsPipelines` is; what the target holds may not be). The demo could also call
+      `prepare` when it asks for a build.
 - [ ] **The demo presents one frame a step, not one a display refresh.** Measured 2026-11-13 for vexelray-gui's
       `device-feed.md` step 0, a background run on the laptop: 57.1 frames a second with the gap between them at 17.40
       ms (p50), the same as `a step 17.4 ms`, where `physics-timing.md` recorded 140 to 144 in stages 4 and 5. The
