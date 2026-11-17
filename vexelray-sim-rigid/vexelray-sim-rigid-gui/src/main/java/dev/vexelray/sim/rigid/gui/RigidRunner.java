@@ -1,20 +1,29 @@
 package dev.vexelray.sim.rigid.gui;
 
-import dev.supirvast.vastir.tools.Completion;
 import dev.supirvast.vastir.tools.GpuContext;
+import dev.vexelray.gui.core.Feed;
+import dev.vexelray.gui.core.Feeds;
+import dev.vexelray.gui.core.app.ComputeQueue;
 import dev.vexelray.sim.rigid.box.BoxStep;
 import dev.vexelray.sim.rigid.sphere.SphereStep;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
  * The stepping thread's side of a picture: a simulation on whichever backend was asked for, its steps kept in a
- * {@link ShownRing} on the device the picture is drawn on, and each simulation freed once the picture has moved past
- * it. One thread, the one that steps; nothing here is the frame's.
+ * device-written {@link Feed} on the device the picture is drawn on ({@link FeedKeeper}), a feed a simulation. One
+ * thread, the one that steps; nothing here is the frame's.
+ *
+ * <h2>Generations</h2>
+ *
+ * Each {@link #install} starts a generation: a new simulation, and a new feed sized for its steps, which the picture
+ * binds in a technique of its own. The simulation before it is freed at once, but its feed is kept, so the picture goes
+ * on showing its last step until it has a step of the new one; the picture says when it has ({@link #shown}), and the
+ * feeds before that are closed then. vexelray-gui frees a closed feed's buffers once no frame reads them.
  *
  * <h2>Backends</h2>
  *
@@ -28,6 +37,9 @@ import java.util.function.Supplier;
  * The same passes run on each, which is what lets one be measured against another.
  */
 public final class RigidRunner implements AutoCloseable {
+
+    /** Slots in a feed: one shown, one waiting out the frames that showed it, one landing, one being written. */
+    public static final int SLOTS = 4;
 
     /** Where a simulation runs. */
     public enum Backend {
@@ -46,29 +58,31 @@ public final class RigidRunner implements AutoCloseable {
      * A step, kept.
      *
      * @param step          what the step took
-     * @param handBackNanos from the step being done to its being in the ring: a copy on the GPU beside it, or a read
-     *                      to the host and a write to the picture's device from anywhere else
-     * @param finishedNanos when it was published, on {@link System#nanoTime}'s clock
+     * @param handBackNanos from the step being done to its copy into the feed submitted: nothing beside it, a read to
+     *                      the host and a write to the picture's device from anywhere else
+     * @param finishedNanos when it was handed over, on {@link System#nanoTime}'s clock: the stamp the feed holds
+     * @param kept          whether the feed had a free slot for it; a step not kept is simply not shown
      */
-    public record Kept(SphereSimulation.StepReport step, long handBackNanos, long finishedNanos) {
+    public record Kept(SphereSimulation.StepReport step, long handBackNanos, long finishedNanos, boolean kept) {
     }
 
-    private final GpuContext render;
-    private final ShownRing ring;
-    private final Map<Long, RigidSimulation> sims = new HashMap<>();
-    private final Map<Long, ShownSlots> slotsOf = new HashMap<>();
-    private GpuContext integrated;
-    private RigidSimulation sim;
-    private ShownSlots slots;
-    private long generation;
-    private long kept;
+    /**
+     * A new generation, as the picture needs it.
+     *
+     * @param generation counts up from one, a simulation each
+     * @param feed       where its steps are kept
+     * @param shape      what its slots hold
+     * @param bodies     how many bodies
+     */
+    public record Generation(long generation, Feed feed, Shape shape, int bodies) {
+    }
 
     /**
      * Where work on the picture's queue is submitted from. With a queue of its own, that is whichever thread runs the
      * simulation; with the queue that draws, it is only the thread that draws, which orders it with the frames by
-     * submission, as every submission there is ordered. Only the submission is handed over ({@link
-     * ShownSlots#submit}): making the slots, writing a step into them, waiting for the copy and freeing them stay on
-     * the stepping thread, which is waiting meanwhile, so the context is never used from two threads at once.
+     * submission, as every submission there is ordered. Only the copy's submission is handed over
+     * ({@link FeedKeeper#keep}): making the keeper, writing a step into it and freeing it stay on the stepping thread,
+     * which is waiting meanwhile, so the context is never used from two threads at once.
      */
     @FunctionalInterface
     public interface PictureQueue {
@@ -79,30 +93,45 @@ public final class RigidRunner implements AutoCloseable {
         PictureQueue OWN = Runnable::run;
     }
 
+    private final GpuContext render;
+    private final Feeds feeds;
+    private final ComputeQueue writer;
     private final PictureQueue pictureQueue;
     private final boolean drawingQueue;
+    /** Each generation's feed not yet closed, by generation. */
+    private final TreeMap<Long, Feed> feedsOf = new TreeMap<>();
+    private GpuContext integrated;
+    private RigidSimulation sim;
+    private FeedKeeper keeper;
+    private Generation current;
+    private long generation;
 
     /**
-     * @param render the picture's device, on the queue this thread was lent: where every ring lives, and where
+     * @param render the picture's device, on the queue this thread was lent: where every feed is written, and where
      *               {@link Backend#QUEUE} simulations run
+     * @param feeds  where the feeds are made: the application's
+     * @param writer the queue lent to this thread, which writes the feeds
      */
-    public RigidRunner(GpuContext render, ShownRing ring) {
-        this(render, ring, PictureQueue.OWN, false);
+    public RigidRunner(GpuContext render, Feeds feeds, ComputeQueue writer) {
+        this(render, feeds, writer, PictureQueue.OWN, false);
     }
 
     /**
      * On the queue that draws, where the application lent no queue of its own: {@code render} submits to it, so only
-     * {@code pictureQueue} may, and only to keep and free the picture's slots. A simulation cannot run its kernels
-     * there from its own thread, so {@link Backend#QUEUE} is refused; the CPU and another device still run, their
-     * steps handed to the picture through the host.
+     * {@code pictureQueue} may, and only to keep the steps. A simulation cannot run its kernels there from its own
+     * thread, so {@link Backend#QUEUE} is refused; the CPU and another device still run, their steps handed to the
+     * picture through the host.
      */
-    public static RigidRunner onDrawingQueue(GpuContext render, ShownRing ring, PictureQueue pictureQueue) {
-        return new RigidRunner(render, ring, pictureQueue, true);
+    public static RigidRunner onDrawingQueue(GpuContext render, Feeds feeds, ComputeQueue writer,
+                                             PictureQueue pictureQueue) {
+        return new RigidRunner(render, feeds, writer, pictureQueue, true);
     }
 
-    private RigidRunner(GpuContext render, ShownRing ring, PictureQueue pictureQueue, boolean drawingQueue) {
+    private RigidRunner(GpuContext render, Feeds feeds, ComputeQueue writer, PictureQueue pictureQueue,
+                        boolean drawingQueue) {
         this.render = render;
-        this.ring = ring;
+        this.feeds = feeds;
+        this.writer = writer;
         this.pictureQueue = pictureQueue;
         this.drawingQueue = drawingQueue;
     }
@@ -113,27 +142,25 @@ public final class RigidRunner implements AutoCloseable {
     }
 
     /**
-     * A new simulation of {@code step} on {@code backend}, started by {@code start} and made the ring's current one:
-     * its start kept as its first step, so the picture has something before the first step is run. Slow: every kernel
-     * is lowered and compiled.
+     * A new simulation of {@code step} on {@code backend}, started by {@code start}, in a generation of its own: its
+     * start kept as its first step, so the picture has something before the first step is run. Slow: every kernel is
+     * lowered and compiled.
      *
-     * @param extent the box, {@code sx, sy, sz}, in metres, for the picture
      * @throws IllegalStateException if the backend has no device here, naming the devices there are
      */
-    public SphereSimulation install(SphereStep step, Backend backend, double[] extent,
-                                    Consumer<SphereSimulation> start) {
-        return install(backend, extent, start, context -> new SphereSimulation(context, step),
+    public SphereSimulation install(SphereStep step, Backend backend, Consumer<SphereSimulation> start) {
+        return install(backend, start, context -> new SphereSimulation(context, step),
                 () -> SphereSimulation.onCpu(step));
     }
 
     /** As above, for boxes. */
-    public BoxSimulation install(BoxStep step, Backend backend, double[] extent, Consumer<BoxSimulation> start) {
-        return install(backend, extent, start, context -> new BoxSimulation(context, step),
+    public BoxSimulation install(BoxStep step, Backend backend, Consumer<BoxSimulation> start) {
+        return install(backend, start, context -> new BoxSimulation(context, step),
                 () -> BoxSimulation.onCpu(step));
     }
 
-    private <S extends RigidSimulation> S install(Backend backend, double[] extent, Consumer<S> start,
-                                                  Function<GpuContext, S> onGpu, Supplier<S> onCpu) {
+    private <S extends RigidSimulation> S install(Backend backend, Consumer<S> start, Function<GpuContext, S> onGpu,
+                                                  Supplier<S> onCpu) {
         if (backend == Backend.QUEUE && drawingQueue) {
             throw new IllegalStateException("the application lent no queue of its own, and the one that draws takes"
                     + " work only from the thread that draws");
@@ -143,23 +170,26 @@ public final class RigidRunner implements AutoCloseable {
             case INTEGRATED -> onGpu.apply(integrated());
             case CPU -> onCpu.get();
         };
-        ShownSlots madeSlots;
+        Feed feed = null;
+        FeedKeeper madeKeeper;
         try {
             start.accept(made);
-            madeSlots = backend == Backend.QUEUE ? ShownSlots.beside(made) : ShownSlots.on(render, made);
+            feed = feeds.buffers(SLOTS, FeedKeeper.bytes(made), writer);
+            madeKeeper = backend == Backend.QUEUE ? FeedKeeper.beside(made, feed) : FeedKeeper.on(render, made, feed);
         } catch (RuntimeException | Error e) {
+            if (feed != null) {
+                feed.close();
+            }
             made.close();
             throw e;
         }
+        freeRunning();
         sim = made;
-        slots = madeSlots;
+        keeper = madeKeeper;
         generation++;
-        kept = 1;
-        keep(slots, 0, kept, made);
-        sims.put(generation, sim);
-        slotsOf.put(generation, slots);
-        ring.install(slots.generation(generation, extent));
-        ring.publish(kept, System.nanoTime());
+        feedsOf.put(generation, feed);
+        current = new Generation(generation, feed, made.shape(), made.bodies());
+        keep();
         return made;
     }
 
@@ -176,50 +206,68 @@ public final class RigidRunner implements AutoCloseable {
         return sim;
     }
 
-    /**
-     * One step of the running simulation, waited for, kept in the ring and published for the picture; and any
-     * simulation the picture has moved past, freed.
-     */
+    /** The running generation, for the picture to bind; null before the first {@link #install}. */
+    public Generation generation() {
+        return current;
+    }
+
+    /** One step of the running simulation, waited for, and kept in its feed for the picture. */
     public Kept step() {
         SphereSimulation.StepReport report = sim.stepAndWait();
         long done = System.nanoTime();
-        kept++;
-        ShownSlots now = slots;
-        RigidSimulation running = sim;
-        keep(now, ring.back(), kept, running);
-        long published = System.nanoTime();
-        ring.publish(kept, published);
-        for (ShownRing.Generation old : ring.retired()) {
-            free(old.id());
-        }
-        return new Kept(report, published - done, published);
+        long[] handed = new long[1];
+        boolean kept = keep(handed);
+        return new Kept(report, handed[0] - done, handed[0], kept);
     }
 
-    /** {@code sim}'s step into {@code slot}: written and waited for here, submitted where the picture's queue takes it. */
-    private void keep(ShownSlots into, int slot, long value, RigidSimulation from) {
-        into.take(from);
-        Completion[] copy = new Completion[1];
-        pictureQueue.run(() -> copy[0] = into.submit(slot, value));
-        copy[0].await();
+    private void keep() {
+        keep(new long[1]);
     }
 
-    private void free(long id) {
-        ShownSlots oldSlots = slotsOf.remove(id);
-        if (oldSlots != null) {
-            oldSlots.close();
+    /** The running simulation's last step into its feed: written here, submitted where the picture's queue takes it. */
+    private boolean keep(long[] handed) {
+        keeper.take(sim);
+        boolean[] kept = new boolean[1];
+        pictureQueue.run(() -> {
+            handed[0] = System.nanoTime();
+            kept[0] = keeper.keep(handed[0]);
+        });
+        return kept[0];
+    }
+
+    /**
+     * The picture shows generation {@code shown} now: every feed before it is closed, since nothing will show it again.
+     * The stepping thread's, told by whoever draws.
+     */
+    public void shown(long shown) {
+        Map<Long, Feed> older = feedsOf.headMap(shown, false);
+        for (Feed feed : older.values()) {
+            feed.close();
         }
-        RigidSimulation oldSim = sims.remove(id);
-        if (oldSim != null) {
-            oldSim.close();
+        older.clear();
+    }
+
+    /** The running simulation and its keeper, once its copies are done; not its feed, which the picture may show. */
+    private void freeRunning() {
+        if (keeper != null) {
+            keeper.close();
+            keeper = null;
+        }
+        if (sim != null) {
+            sim.close();
+            sim = null;
         }
     }
 
-    /** Every simulation and ring, then the integrated GPU's context. The picture's device is the caller's. */
+    /** The running simulation, every feed, then the integrated GPU's context. The picture's device is the caller's. */
     @Override
     public void close() {
-        for (Long id : java.util.List.copyOf(sims.keySet())) {
-            free(id);
+        freeRunning();
+        for (Feed feed : feedsOf.values()) {
+            feed.close();
         }
+        feedsOf.clear();
+        current = null;
         if (integrated != null) {
             integrated.close();
         }

@@ -65,14 +65,26 @@ The processor turns these into compile errors, with good messages; knowing them 
 
 ## Running and driving the demos
 
-**Off until their 0.2 port** (root `docs/TODO.md`, first item): the default build leaves both demos out, and
-`-Pdemos` adds them. What follows is how they were run on 0.1, and how they will be again.
+**The rigid demo is on 0.2** and in the default build (ported 2026-11-17). **The fluid demo is off until its port**
+(root `docs/TODO.md`, first item): the default build leaves it out, and `-Pdemos` adds it. The fluid notes below are
+from 0.1, and will hold again.
 
-From the root, once installed (`vexelray-sim-rigid/vexelray-sim-rigid-demo` for the other):
+From the root, once installed:
 
 ```bash
-mvn -o -pl vexelray-sim-fluid/vexelray-sim-fluid-demo exec:exec -Dautomation=0
+mvn -o -pl vexelray-sim-rigid/vexelray-sim-rigid-demo exec:exec -Dautomation=0
 ```
+
+On the rigid demo:
+
+- `await reading.time simulated` first; `find reading.` reads every reading line (time, overlap, energy, cost and where
+  it runs, world speed). The transport is `@transport.reset` and `@transport.pause`; keys `N` (next scenario), `R`,
+  `=`/`-` (speed), `SPACE`.
+- **`settle` never settles while the world runs**, since the picture asks for every frame then; a verb that settles
+  first (`resize`) needs the world paused. Await a reading instead.
+- The panel's menus are not landmarked: pause, `resize 1280x1600` so the whole panel shows, `click <x>,<y>` on the
+  menu, `settle`, then click the option. Close with `click 1257,16` (the close box at the default size), which runs
+  the shutdown order and logs `stopped: rigid-sim`.
 
 It prints `automation: localhost:<port>`. Drive it with **`ottermate`**, which is built and lives at
 `../vexelray-gui/vexelray-gui-automation-cli/ottermate` (`ottermate.cmd` on Windows). It may not be on a shell's

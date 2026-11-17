@@ -10,7 +10,7 @@ import dev.supirvast.vastir.tools.ResidentBuffer;
 public interface RigidSimulation extends AutoCloseable {
 
     /** What its {@code shown} holds, which says how a picture draws it. */
-    ShownRing.Shape shape();
+    Shape shape();
 
     /** How many bodies. */
     int bodies();
@@ -24,7 +24,7 @@ public interface RigidSimulation extends AutoCloseable {
     /** The last step's {@code shown}, read back to the host, for a picture on another device. */
     int[] readShown();
 
-    /** The resident {@code shown}, for {@link ShownSlots} to copy from on the same device; null on the CPU. */
+    /** The resident {@code shown}, for {@link FeedKeeper} to copy from on the same device; null on the CPU. */
     ResidentBuffer shown();
 
     /** The accelerator it runs on; null on the CPU. */

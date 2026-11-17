@@ -25,6 +25,8 @@
         <module>vexelray-sim-rigid-core</module>
         <!-- The simulation on the VexelRay stack: a runner on resident buffers, and a view of what it holds. -->
         <module>vexelray-sim-rigid-gui</module>
-        <!-- The demo, vexelray-sim-rigid-demo, is built only with -Pdemos (the root pom says why). -->
+        <!-- The demo: the experiments on screen, on 0.2 (its physics a component lent the compute queue, its picture a
+             technique reading a device-written feed). -->
+        <module>vexelray-sim-rigid-demo</module>
     </modules>
 </project>

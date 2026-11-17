@@ -50,8 +50,8 @@ public final class BoxSimulation implements RigidSimulation {
     }
 
     @Override
-    public ShownRing.Shape shape() {
-        return ShownRing.Shape.BOXES;
+    public Shape shape() {
+        return Shape.BOXES;
     }
 
     @Override

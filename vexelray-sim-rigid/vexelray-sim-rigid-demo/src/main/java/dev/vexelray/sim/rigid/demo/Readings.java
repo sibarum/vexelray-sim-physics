@@ -8,7 +8,7 @@ import dev.vexelray.gui.core.style.Role;
 import dev.vexelray.sim.core.gui.DemoLook;
 import dev.vexelray.sim.rigid.box.Boxes;
 import dev.vexelray.sim.rigid.sphere.SphereStep;
-import sibarum.kronometer.Dilated;
+import dev.vexelray.sim.rigid.demo.Messages.Report;
 
 import java.util.EnumMap;
 import java.util.Map;
@@ -51,17 +51,16 @@ final class Readings {
     }
 
     /**
-     * What the physics lane last reported, and what the picture costs the frame. While a simulation is being made,
-     * only that it is.
+     * What the physics lane last reported. While a simulation is being made, only that it is. The picture's cost is not
+     * here: the host draws it, beside every other node, and the frame time is the window's.
      */
-    void show(PhysicsNews.Report r, Dilated world, double drawMillis, boolean paused) {
+    void show(Report r, boolean paused) {
         set(Line.ABOUT, r.scenario().about);
-        // Read every time, building or not: a world that is waiting for its kernels is a world running slow.
-        double dilation = world.dilation();
-        set(Line.DILATION, String.format("World speed       %3.0f%% · %d forgiven · a step %.1f ms",
-                100 * dilation, world.forgiven(), world.predicted().nanos() / 1e6));
+        set(Line.DILATION, paused ? "World speed       held"
+                : String.format("World speed       %3.0f%% · %d forgiven · a step %.1f ms",
+                100 * r.dilation(), r.forgiven(), r.stepNanos() / 1e6));
         set(Line.PROBLEM, !r.problem().isEmpty() ? r.problem()
-                : r.state() != null && r.state().broken() ? "A position or velocity is not a number." : "");
+                : r.broken() ? "A position or velocity is not a number." : "");
         if (r.building()) {
             set(Line.TIME, "Building the kernels…");
             return;
@@ -69,33 +68,33 @@ final class Readings {
         boolean boxes = r.scenario().boxes();
         set(Line.TIME, String.format("%s %.2f s simulated · %d %s · %d×%d per step", paused ? "Paused at" : "",
                 r.simulated(), r.bodies(), boxes ? "boxes" : "spheres", r.substeps(), r.iterations()).trim());
+        String cost = String.format("Step %.2f ms (GPU %.2f) · hand-back %.2f · on %s", r.stepMillis(),
+                r.gpuMillis(), r.handBackMillis(), r.where());
         if (boxes) {
-            set(Line.OVERLAP, r.boxStep() == null ? "" : String.format("Contacts          %d pairs touching, %d points,"
-                    + " %d rounds", r.boxStep().touching(), r.boxStep().points(), r.boxStep().rounds()));
-            set(Line.ENERGY, r.boxState() == null ? "" : String.format("Moving energy     %.2e J (%.2e turning)",
-                    r.boxState().kinetic(), r.boxState().rotational()));
-            set(Line.SPEED, r.boxState() == null ? "" : String.format("Fastest box       %.3f m/s", r.boxFastest()));
+            set(Line.OVERLAP, String.format("Contacts          %d pairs touching, %d points, %d rounds", r.touching(),
+                    r.points(), r.boxRounds()));
+            set(Line.ENERGY, !r.read() ? "" : String.format("Moving energy     %.2e J (%.2e turning)",
+                    r.kinetic(), r.rotational()));
+            set(Line.SPEED, !r.read() ? "" : String.format("Fastest box       %.3f m/s", r.fastest()));
             set(Line.SOLVE, String.format("Soft step         %.0f Hz contacts, %d sweeps a substep", Boxes.CONTACT_HERTZ,
                     Boxes.WALL_PASSES));
-            set(Line.COST, String.format("Step %.2f ms (GPU %.2f) · hand-back %.2f · picture %.2f",
-                    r.stepMillis(), r.gpuMillis(), r.handBackMillis(), drawMillis));
+            set(Line.COST, cost);
             return;
         }
-        if (r.state() != null) {
-            set(Line.OVERLAP, String.format("Deepest overlap   %5.1f%% of a radius", 100 * r.state().maxOverlap()));
-            set(Line.ENERGY, String.format("Moving energy     %.2e J", r.state().kinetic()));
-            set(Line.SPEED, String.format("Fastest sphere    %.3f m/s", r.state().maxSpeed()));
+        if (r.read()) {
+            set(Line.OVERLAP, String.format("Deepest overlap   %5.1f%% of a radius", 100 * r.overlap()));
+            set(Line.ENERGY, String.format("Moving energy     %.2e J", r.kinetic()));
+            set(Line.SPEED, String.format("Fastest sphere    %.3f m/s", r.fastest()));
         }
         set(Line.SOLVE, solve(r));
-        set(Line.COST, String.format("Step %.2f ms (GPU %.2f) · hand-back %.2f · picture %.2f",
-                r.stepMillis(), r.gpuMillis(), r.handBackMillis(), drawMillis));
+        set(Line.COST, cost);
     }
 
     /**
      * How the contacts were solved: Jacobi, every sphere against the state before the pass; or Gauss–Seidel, run until
      * every contact is solved, with what that took a step.
      */
-    private static String solve(PhysicsNews.Report r) {
+    private static String solve(Report r) {
         if (r.solve() == SphereStep.Solve.JACOBI) {
             return "Solve             Jacobi, every sphere at once";
         }

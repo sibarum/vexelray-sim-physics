@@ -415,7 +415,12 @@ contacts a step unsolved on the pile of 4096.
       - sim-core-gui: `AppCompute`, `OrbitControl` and `DemoLook`.
 
       Still the demo's own, and to be weighed once the fluid's turn shows which parts are shared: `Controls`,
-      `Panel`, `Readings` and `Session`. vexelray-sim-fluid's `docs/TODO.md` has the refactor.
+      `Panel`, `Readings` and `Screen`. vexelray-sim-fluid's `docs/TODO.md` has the refactor.
+
+      **Since the 0.2 port (2026-11-17) the pattern is different**, and it is the one to hand on: `Physics` a component
+      lent the compute queue and `Feeds`, keeping each step in a device-written feed (`RigidRunner`, `FeedKeeper`);
+      `Screen` a `@View` that binds each simulation's feed in a `RigidTechnique` and sets its blend in `@Draw`; nothing
+      shared, every crossing a message. The `Handoff` paragraph above is the 0.1 demo's.
 - [ ] **A grid in the picture as well as the solver.** The view tests every sphere for every pixel: 1.4 ms for 343
       spheres at 768², and 4.1 ms for the demo's pile of 1000, now that the solve searches a grid and the picture
       is the dearer half. The view can read the same `starts` and `order`.
@@ -425,16 +430,27 @@ contacts a step unsolved on the pile of 4096.
       physics runs on the CPU. Make the dropdown show what is actually running, or mark the unavailable entries, so
       the control and the readings agree.
 - [ ] **The picture's pipeline is compiled by the driver on the drawing thread.** The fragment shader's SPIR-V is
-      generated on a thread of its own (`FragmentShaders`; `RigidView.prepare` starts it before the first step, and a
-      frame draws nothing new until it is made), but `RigidView.show` still creates the graphics pipeline from it on the
-      main thread the first time a shape is drawn, and the driver's compile was most of the 890 ms the first frame held
-      the main thread on llvmpipe. Create it off the main thread once `ViewportTarget.pipelineFor` is known to be safe
-      there (vexelray-gui: `vkCreateGraphicsPipelines` is; what the target holds may not be). The demo could also call
-      `prepare` when it asks for a build.
-- [ ] **The demo presents one frame a step, not one a display refresh.** Measured 2026-11-13 for vexelray-gui's
-      `device-feed.md` step 0, a background run on the laptop: 57.1 frames a second with the gap between them at 17.40
-      ms (p50), the same as `a step 17.4 ms`, where `physics-timing.md` recorded 140 to 144 in stages 4 and 5. The
-      fluid demo does the same (17.50 against 17.3). So the blend by `Dilated.phase` is never seen between steps. Either
-      the loop now draws only on change and nothing wakes it between steps (frame-loop.md), or a background run's
-      cloaked window is paced apart from the display; a run watched in the foreground tells them apart. The 0.2 port
-      (device-feed.md, E) is meant to keep the frame off the step either way.
+      generated on a thread of its own (`FragmentShaders`; `Screen` starts both shapes' when it is built), but
+      `RigidTechnique.realize` still creates the graphics pipeline from it on the GUI thread when a simulation's view is
+      first drawn, and the driver's compile was most of the 890 ms the first frame held the main thread on llvmpipe
+      (0.1). The host realises techniques (vexelray-gui's `TechniqueView`); compiling off the GUI thread would be its.
+- [ ] **Measure the frame on 0.2 against step 0.** Measured 2026-11-13 for vexelray-gui's `device-feed.md` step 0, on
+      0.1: 57.1 frames a second, the gap between them the step's (17.40 ms p50), so the blend between steps was never
+      seen. On 0.2 `Screen.draw` asks for every frame while the world runs and blends by the time since the newest
+      step was handed over; device-feed.md step 5 asks that the frame stay at the display's rate whatever the physics
+      costs. Not measured yet: `ottermate frames` over a run of the pile of 1000, and one on the CPU backend (838 ms a
+      step), in the foreground, since a cloaked window may be paced apart from the display.
+- [ ] **The physics is a component, not the `@Source` device-feed.md D asks for.** The plan: a run per `Start`,
+      stepping as long as it runs, taking a `DeviceQueue`. The processor lends `ComputeQueue` to one `@Component` and
+      refuses it to a `@Source`, and `DeviceQueue` is not built (vexelray-framework, device-feed.md 4c). The component
+      works and is what compiles; revisit when the framework lends a queue to a source.
+- [ ] **The world's clock is the physics lane's own, not Kronometer's.** 0.1 shared a `Dilated` between the frame and
+      the lane; 0.2 gives application parts no `KronoGui`, and shares nothing, so `Physics` keeps a fixed grid of its own
+      (`anchor`, `period`, forgiving past `MOST_BEHIND`) paced by the framework's `Timer`, and reports the dilation. It
+      is `Dilated`'s rule written again; a `Dilated` a lane can own without a `Kron` (kronometer) would put it back.
+      A step due at once is a 1 ns `Timer.after`, because a component sending its own `Next` back to back is one chain,
+      which the bus stops as a loop at 64 hops.
+- [ ] **`RigidTechnique.record` allocates an `Orbit.Pose` a frame.** A technique makes nothing in `record`. `Orbit`
+      (sim-core-gui) could give its eye without a record.
+- [ ] **The native image has not been rebuilt for 0.2.** The metadata under `META-INF/native-image/` was recorded
+      against the 0.1 demo. Build `-Pnative`, run it through every scenario, and record again if it fails.

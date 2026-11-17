@@ -1,20 +1,21 @@
 # TODO
 
-- [ ] **The port to 0.2, rigid demo first**: vexelray-gui's
-      [device-feed.md](../../vexelray-gui/docs/plans/device-feed.md) step 5. Its GPU route is built (steps 2 and 4a–4d,
-      by 2026-11-15: `Feeds.buffers` makes slots a producer on the lent queue writes, and a `TechniqueView` binds them),
-      and so is what the producer needs from SupirVast (2026-11-17): `Accelerator.borrow` runs kernels against a feed
-      slot's `VkBuffer` and `Accelerator.borrowTimeline` signals the feed's timeline, both left to the feed to free.
-      Still to build with it, in vexelray: `Drawn.blend` (device-feed open question 4). The stack is
-      at `0.2.0-SNAPSHOT` since 2026-11-14, and **the two demos are out of the default build until then**: the root
-      pom's `demos` profile holds them, `mvn install -Pdemos` builds them (and fails), and moving them back into
-      `vexelray-sim-fluid`'s and `vexelray-sim-rigid`'s `<modules>` is part of the port. Everything but the two demos
-      compiles; the demos fail on `@MainThread`/`@BeforeFrame` drawing, the `GuiApp`, a raw
-      `Atchung`, `Topic.of`, and `ShownRing`, `PhysicsNews` and the `Dilated` clock shared through `@Provides`
-      (checked 2026-11-12). The physics becomes a `@Source`, the views techniques, `ShownRing`/`KeptSlots`/`AppCompute`
-      a device feed and a lent queue. sim-core-gui's `Dial` and `Pick` are already 0.2 `Property` rows (an id, told values,
-      edits through `Edits`), so the panels that made them with a getter and a setter tell them values and hear
-      `Inspector.EDITED` instead; `OrbitControl` and `FluidView3` take the wheel through `Seams.onWheel`.
+- [ ] **The fluid demo's port to 0.2**: vexelray-gui's
+      [device-feed.md](../../vexelray-gui/docs/plans/device-feed.md) step 5, second half. **The rigid demo is ported
+      (2026-11-17) and is the pattern**: its physics a component lent the compute queue and `Feeds`, keeping each step
+      in a device-written feed through SupirVast's `Accelerator.borrow` and `borrowTimeline` (`RigidRunner`,
+      `FeedKeeper`); its picture a technique reading the feed (`RigidTechnique`) in a `TechniqueView`; its window a
+      `@View` (`Screen`) that binds each simulation's feed and sets the blend in `@Draw`; its clock the physics lane's own,
+      on the framework's `Timer`; nothing shared, every crossing a message. vexelray-sim-rigid's `docs/TODO.md` lists
+      what it left (the `@Source` the plan asks for, Kronometer's clock, the frame measured against step 0). The fluid
+      demo is still out of the default build, in the root pom's `demos` profile (`mvn install -Pdemos` builds it, and
+      fails), and moving it back into `vexelray-sim-fluid`'s `<modules>` is part of its port. It fails on
+      `@MainThread`/`@BeforeFrame` drawing, the `GuiApp`, a raw `Atchung`, `Topic.of`, and `ShownRing`, `PhysicsNews`
+      and the `Dilated` clock shared through `@Provides` (checked 2026-11-12). Once it is ported, sim-core-gui's
+      `ShownRing`, `KeptSlots` and `AppCompute`'s drawing-queue half can go. Things the rigid port learnt the hard way:
+      `children(...)` appends on 0.2 (`arrange` replaces); a button announces `Button.PRESSED` rather than calling back;
+      keys are `Keymap.action(...).sends(...)`; a `Timer` refuses a zero wait; and while the world runs, `ottermate
+      settle` never settles, so a script awaits a reading instead.
 - [ ] **Namespaced buffers** in SupirVast's pass types (`dev.supirvast.vastir.pass`) and `PassRunner`, so two
       simulations' passes can be recorded into one sequence without their names colliding.
 - [ ] **The boundary contract** in `vexelray-sim-core`: a solid as the fluid sees it, and the force and torque the

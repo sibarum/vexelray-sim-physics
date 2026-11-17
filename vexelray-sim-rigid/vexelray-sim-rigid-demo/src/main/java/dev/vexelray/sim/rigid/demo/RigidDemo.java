@@ -6,7 +6,7 @@ import dev.vexelray.framework.shell.VexelApplication;
  * The rigid experiments, on screen: a scenario's spheres, the solver's settings, and the readings they move.
  *
  * <p>The entry point and its constants, and nothing else, as the project builder's template has it: what the
- * application builds is in {@link Recipes}, one recipe a part, and the physics is {@link Physics}, a component on a
+ * application builds is {@link Screen}, the window, a view on the GUI thread, and {@link Physics}, a component on a
  * lane of its own. {@code RigidDemoAppWiring}, which builds them in order, is generated from those and from the
  * {@code @VexelApp} on {@code RigidDemoApp}.
  *

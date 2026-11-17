@@ -7,12 +7,8 @@ import sibarum.kronometer.Ratio;
 import java.util.List;
 
 /**
- * What the user has asked for, held until the next frame takes it.
- *
- * <p>Key and widget handlers run on worker threads and the simulation lives on the main thread, so a handler only
- * records a request here and the frame acts on it: no handler touches the GPU. Settings are values the frame reads;
- * a reset is a flag it clears. Every change moves {@link #version}, which is how the panel knows to read the settings
- * back after a key changed one. Every launch starts from the defaults.
+ * What the user has asked for: {@link Screen}'s, on the GUI thread, and told to {@link Physics} as messages. The
+ * values worth comparing for each setting, and the labels they are shown with. Every launch starts from the defaults.
  */
 final class Controls {
 
@@ -33,7 +29,7 @@ final class Controls {
         }
     }
 
-    /** The playback speeds: exact ratios, as a Kronometer tempo takes them. */
+    /** The playback speeds: exact ratios of the world's time to the wall's. */
     static final List<Ratio> SPEEDS = List.of(Ratio.of(1, 8), Ratio.of(1, 4), Ratio.of(1, 2), Ratio.of(1, 1),
             Ratio.of(2, 1));
 
@@ -59,159 +55,30 @@ final class Controls {
     static final List<Integer> SUBSTEPS = List.of(1, 2, 5, 10, 20, 40);
     static final List<Integer> ITERATIONS = List.of(1, 2, 5, 10);
 
-    private Scenario scenario = Scenario.BIG_PILE;
-    private Solver solver = Solver.AVERAGED;
-    private SphereStep.Solve solve = SphereStep.Solve.GAUSS_SEIDEL_BY_CONTACT;
-    private double restitution;
-    private double friction;
-    private double rolling;
-    private double squash = 3.0;
-    private int substeps = 10;
-    private int iterations = 1;
-    private RigidRunner.Backend backend = RigidRunner.Backend.QUEUE;
-    private Ratio speed = Ratio.of(1, 1);
-    private boolean paused;
-    private boolean reset;
-    private long version;
+    Scenario scenario = Scenario.BIG_PILE;
+    Solver solver = Solver.AVERAGED;
+    SphereStep.Solve solve = SphereStep.Solve.GAUSS_SEIDEL_BY_CONTACT;
+    double restitution;
+    double friction;
+    double rolling;
+    double squash = 3.0;
+    int substeps = 10;
+    int iterations = 1;
+    RigidRunner.Backend backend = RigidRunner.Backend.QUEUE;
+    Ratio speed = Ratio.of(1, 1);
+    boolean paused;
 
-    synchronized Scenario scenario() {
-        return scenario;
-    }
-
-    synchronized void scenario(Scenario s) {
-        if (s != scenario) {
-            scenario = s;
-            reset = true;
-            version++;
-        }
-    }
-
-    synchronized void nextScenario() {
+    Scenario nextScenario() {
         Scenario[] all = Scenario.values();
-        scenario(all[(scenario.ordinal() + 1) % all.length]);
+        return all[(scenario.ordinal() + 1) % all.length];
     }
 
-    synchronized Solver solver() {
-        return solver;
+    Ratio faster() {
+        return SPEEDS.get(Math.min(SPEEDS.size() - 1, SPEEDS.indexOf(speed) + 1));
     }
 
-    synchronized void solver(Solver s) {
-        solver = s;
-        version++;
-    }
-
-    synchronized SphereStep.Solve solve() {
-        return solve;
-    }
-
-    synchronized void solve(SphereStep.Solve s) {
-        solve = s;
-        version++;
-    }
-
-    synchronized double restitution() {
-        return restitution;
-    }
-
-    synchronized void restitution(Double e) {
-        restitution = e;
-        version++;
-    }
-
-    synchronized double friction() {
-        return friction;
-    }
-
-    synchronized void friction(Double mu) {
-        friction = mu;
-        version++;
-    }
-
-    synchronized double rolling() {
-        return rolling;
-    }
-
-    synchronized void rolling(Double mu) {
-        rolling = mu;
-        version++;
-    }
-
-    synchronized double squash() {
-        return squash;
-    }
-
-    synchronized void squash(Double g) {
-        squash = g;
-        version++;
-    }
-
-    synchronized int substeps() {
-        return substeps;
-    }
-
-    synchronized void substeps(int n) {
-        substeps = n;
-        version++;
-    }
-
-    synchronized int iterations() {
-        return iterations;
-    }
-
-    synchronized void iterations(int n) {
-        iterations = n;
-        version++;
-    }
-
-    synchronized RigidRunner.Backend backend() {
-        return backend;
-    }
-
-    synchronized void backend(RigidRunner.Backend b) {
-        backend = b;
-        version++;
-    }
-
-    synchronized Ratio speed() {
-        return speed;
-    }
-
-    synchronized void speed(Ratio r) {
-        speed = r;
-        version++;
-    }
-
-    synchronized void faster() {
-        speed(SPEEDS.get(Math.min(SPEEDS.size() - 1, SPEEDS.indexOf(speed) + 1)));
-    }
-
-    synchronized void slower() {
-        speed(SPEEDS.get(Math.max(0, SPEEDS.indexOf(speed) - 1)));
-    }
-
-    synchronized boolean paused() {
-        return paused;
-    }
-
-    synchronized void togglePause() {
-        paused = !paused;
-        version++;
-    }
-
-    synchronized void reset() {
-        reset = true;
-        version++;
-    }
-
-    /** Whether a start over was asked for since the last call, which clears it. */
-    synchronized boolean takeReset() {
-        boolean was = reset;
-        reset = false;
-        return was;
-    }
-
-    synchronized long version() {
-        return version;
+    Ratio slower() {
+        return SPEEDS.get(Math.max(0, SPEEDS.indexOf(speed) - 1));
     }
 
     static String solveLabel(SphereStep.Solve s) {

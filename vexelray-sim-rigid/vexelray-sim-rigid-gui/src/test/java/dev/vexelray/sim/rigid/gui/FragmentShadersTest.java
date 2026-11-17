@@ -20,17 +20,17 @@ class FragmentShadersTest {
     void aShaderIsNotReadyUntilItIsMadeAndIsMadeOnce() {
         Queue<Runnable> pending = new ArrayDeque<>();
         FragmentShaders shaders = new FragmentShaders(pending::add, FragmentShaders::generate);
-        shaders.request(ShownRing.Shape.SPHERES);
-        assertNull(shaders.ready(ShownRing.Shape.SPHERES), "nothing has run the generation yet");
-        shaders.request(ShownRing.Shape.SPHERES);
+        shaders.request(Shape.SPHERES);
+        assertNull(shaders.ready(Shape.SPHERES), "nothing has run the generation yet");
+        shaders.request(Shape.SPHERES);
         assertEquals(1, pending.size(), "a shape asked for twice is made once");
         pending.poll().run();
-        assertArrayEquals(SphereShader.fragmentSpirv(), shaders.ready(ShownRing.Shape.SPHERES));
+        assertArrayEquals(SphereShader.fragmentSpirv(), shaders.ready(Shape.SPHERES));
 
-        assertNull(shaders.ready(ShownRing.Shape.BOXES), "reading a shape nobody asked for asks for it");
+        assertNull(shaders.ready(Shape.BOXES), "reading a shape nobody asked for asks for it");
         assertEquals(1, pending.size());
         pending.poll().run();
-        assertArrayEquals(BoxShader.fragmentSpirv(), shaders.ready(ShownRing.Shape.BOXES));
+        assertArrayEquals(BoxShader.fragmentSpirv(), shaders.ready(Shape.BOXES));
     }
 
     @Test
@@ -46,13 +46,13 @@ class FragmentShadersTest {
                 });
         long deadline = System.nanoTime() + 30_000_000_000L;
         byte[] spirv;
-        while ((spirv = noting.ready(ShownRing.Shape.SPHERES)) == null && System.nanoTime() < deadline) {
+        while ((spirv = noting.ready(Shape.SPHERES)) == null && System.nanoTime() < deadline) {
             Thread.sleep(5);
         }
         assertNotNull(spirv);
         assertNotEquals(Thread.currentThread(), maker.get());
         byte[] made;
-        while ((made = shaders.ready(ShownRing.Shape.BOXES)) == null && System.nanoTime() < deadline) {
+        while ((made = shaders.ready(Shape.BOXES)) == null && System.nanoTime() < deadline) {
             Thread.sleep(5);
         }
         assertArrayEquals(BoxShader.fragmentSpirv(), made);
@@ -64,9 +64,9 @@ class FragmentShadersTest {
         FragmentShaders shaders = new FragmentShaders(pending::add, shape -> {
             throw new IllegalStateException("no shader");
         });
-        assertNull(shaders.ready(ShownRing.Shape.SPHERES));
+        assertNull(shaders.ready(Shape.SPHERES));
         pending.poll().run();
         assertEquals("no shader",
-                assertThrows(IllegalStateException.class, () -> shaders.ready(ShownRing.Shape.SPHERES)).getMessage());
+                assertThrows(IllegalStateException.class, () -> shaders.ready(Shape.SPHERES)).getMessage());
     }
 }

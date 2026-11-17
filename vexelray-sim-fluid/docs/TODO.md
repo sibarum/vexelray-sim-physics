@@ -20,8 +20,12 @@ cannot be fixed from here at all.
         uses vexelray-gui's own `Inspector` for its rows, which may cover much of `ControlPanel` and `Entry`.
       - **The fades**: `Session`'s view and new-start blends are still timed by `System.nanoTime` on the frame. They
         are the wall's, as they should be, but would read better as Kronometer curves on the timeline.
-      - **The rigid demo's ring** (vexelray-sim-rigid): its `ShownRing` and `ShownSlots` are what sim-core-gui's
-        generic `ShownRing` and `KeptSlots` were made from; it can move onto them and drop its copies.
+      - **The 0.2 port**, which is most of what is left, since the rigid demo has made it (2026-11-17): its physics
+        keeps each step in a device-written feed (`RigidRunner`, `FeedKeeper`, on SupirVast's `Accelerator.borrow`),
+        its picture is a technique reading the feed (`RigidTechnique`), its window a `@View` (`Screen`), its clock the
+        physics lane's own. The 3D surface would go the same way, and sim-core-gui's `ShownRing`, `KeptSlots` and
+        `AppCompute` with it; the flat pictures, read back on the host, could stay a feed of pictures. The root
+        `docs/TODO.md` has the port's entry.
 
 - [ ] **The 3D flat picture costs the world its pace.** Drawn flat, a 3D scenario reads the whole `n³` grid back
       after every world step to integrate or slice it on the host: at 40³ that took the default dam break from 100%

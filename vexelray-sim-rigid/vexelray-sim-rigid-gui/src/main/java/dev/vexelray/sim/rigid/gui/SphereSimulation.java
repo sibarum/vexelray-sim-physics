@@ -30,7 +30,7 @@ import java.util.Map;
  * kernel lowered, validated and compiled) and may run on any thread; everything after is the owning thread's.
  *
  * <p>On a context lent from the application's device ({@code AppCompute.lend}, or {@code AppCompute.on} a lent
- * compute queue), the buffers are ones the window can draw from, and a picture is handed its steps by {@link ShownSlots}.
+ * compute queue), the buffers are ones the window can draw from, and a picture is handed its steps by {@link FeedKeeper}.
  * Without one, it runs on a device of its own.
  */
 public final class SphereSimulation implements RigidSimulation {
@@ -78,7 +78,7 @@ public final class SphereSimulation implements RigidSimulation {
 
     /**
      * {@code step} on the CPU, through Truffle: the same passes, lowered for the host rather than the GPU. Its
-     * state is arrays, so a picture is handed it through the host ({@link ShownSlots#on}).
+     * state is arrays, so a picture is handed it through the host ({@link FeedKeeper}).
      */
     public static SphereSimulation onCpu(SphereStep step) {
         return new SphereSimulation((Accelerator) null, step);
@@ -101,8 +101,8 @@ public final class SphereSimulation implements RigidSimulation {
     }
 
     @Override
-    public ShownRing.Shape shape() {
-        return ShownRing.Shape.SPHERES;
+    public Shape shape() {
+        return Shape.SPHERES;
     }
 
     @Override
@@ -261,7 +261,7 @@ public final class SphereSimulation implements RigidSimulation {
 
     /**
      * The last step's {@code shown}, read back to the host: what a picture on another device is handed, through
-     * {@link ShownSlots}. On the CPU, a copy of the array; on a GPU, a staged read that waits for the step.
+     * {@link FeedKeeper}. On the CPU, a copy of the array; on a GPU, a staged read that waits for the step.
      */
     @Override
     public int[] readShown() {
@@ -274,7 +274,7 @@ public final class SphereSimulation implements RigidSimulation {
         return accelerator == null ? "the CPU (Truffle)" : accelerator.capabilities().deviceName();
     }
 
-    /** The resident {@code shown}, for {@link ShownSlots} to copy from on the same device; null on the CPU. */
+    /** The resident {@code shown}, for {@link FeedKeeper} to copy from on the same device; null on the CPU. */
     @Override
     public ResidentBuffer shown() {
         return runner.onDevice() ? runner.resident("shown") : null;

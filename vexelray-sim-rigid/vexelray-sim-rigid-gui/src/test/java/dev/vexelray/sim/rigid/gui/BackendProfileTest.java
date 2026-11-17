@@ -3,6 +3,8 @@ package dev.vexelray.sim.rigid.gui;
 import dev.supirvast.vastir.tools.GpuContext;
 import dev.vexelray.gui.core.Gui;
 import dev.vexelray.gui.core.Node;
+import dev.vexelray.gui.core.TechniqueView;
+import dev.vexelray.gui.core.app.ComputeQueue;
 import dev.vexelray.gui.core.app.GuiApp;
 import dev.vexelray.gui.core.layout.Length;
 import dev.vexelray.gui.harness.HarnessApp;
@@ -32,7 +34,7 @@ import java.util.function.Supplier;
 
 /**
  * The timing plan's measurement: one scene on each backend, run as the demo runs it, and what each does to the
- * frame. A real application with a real frame loop draws the picture every frame from the ring; physics runs on a
+ * frame. A real application with a real frame loop draws the picture from the running feed every frame; physics runs on a
  * thread of its own, as fast as the world's clock allows, on the application's compute queue, on the integrated GPU,
  * or on the CPU. What is recorded:
  *
@@ -88,23 +90,16 @@ class BackendProfileTest {
         Gui gui = new Gui();
         Node box = gui.box().width(Length.dp(512)).height(Length.dp(512));
         gui.root().children(box);
-        RigidView view = new RigidView(box, 512, new Orbit());
-        ShownRing ring = new ShownRing();
+        Picture picture = new Picture(box, new Orbit());
         Kron kron = Kron.driven();
         long origin = System.nanoTime();
         Dilated[] world = new Dilated[1];
         AtomicBoolean recording = new AtomicBoolean();
-        AtomicBoolean drawing = new AtomicBoolean(true);
         List<Long> frameTimes = new ArrayList<>();
-        GuiApp[] application = new GuiApp[1];
 
         Runnable eachFrame = () -> {
             long now = System.nanoTime();
             kron.tick(now - origin);
-            ShownRing.Frame frame = ring.take();
-            if (frame != null && world[0] != null && drawing.get()) {
-                view.show(application[0], frame, world[0].phase(now), 0);
-            }
             if (recording.get()) {
                 synchronized (frameTimes) {
                     frameTimes.add(System.nanoTime());
@@ -116,20 +111,19 @@ class BackendProfileTest {
         List<Result> results = new ArrayList<>();
         try (HarnessApp harness = HarnessApp.start(gui, WindowConfig.of("profile", 640, 600),
                 GuiApp.Compute.OWN_QUEUE, eachFrame)) {
-            application[0] = harness.app();
-            GpuContext render = onLoop(harness, () -> AppCompute.on(harness.app().lendComputeQueue()).orElseThrow());
-            RigidRunner runner = new RigidRunner(render, ring);
+            ComputeQueue lent = onLoop(harness, () -> harness.app().lendComputeQueue());
+            GpuContext render = onLoop(harness, () -> AppCompute.on(lent).orElseThrow());
+            RigidRunner runner = new RigidRunner(render, harness.app().feeds(), lent);
             try {
                 for (Case c : cases) {
-                    results.add(run(c, harness, kron, world, runner, recording, frameTimes));
+                    results.add(run(c, harness, kron, world, runner, picture, recording, frameTimes));
                     System.out.println("[profile] " + line(results.getLast()));
                 }
             } finally {
-                // The frame stops drawing the ring first: its buffers are about to be freed, and a draw of a freed
-                // buffer is a lost device. Then the simulations and rings go, then the context they were on.
+                // The picture lets go of its feed first; the feeds are freed once no frame reads them. Then the
+                // simulations go, then the context they were on.
                 onLoop(harness, () -> {
-                    drawing.set(false);
-                    view.close();
+                    picture.close();
                     if (world[0] != null) {
                         world[0].close();
                     }
@@ -159,7 +153,7 @@ class BackendProfileTest {
 
     /** One case: built on its backend, warmed, then measured while the frame loop draws it. */
     private static Result run(Case c, HarnessApp harness, Kron kron, Dilated[] world, RigidRunner runner,
-                              AtomicBoolean recording, List<Long> frameTimes) throws Exception {
+                              Picture picture, AtomicBoolean recording, List<Long> frameTimes) throws Exception {
         Semaphore due = new Semaphore(0);
         Dilated clock = onLoop(harness, () -> {
             if (world[0] != null) {
@@ -183,8 +177,15 @@ class BackendProfileTest {
                 double height = 0.5 + 0.07 * c.side;
                 SphereStep step = new SphereStep(n, c.substeps, c.iterations,
                         SphereGrid.covering(width, height, width, 0.06));
-                SphereSimulation sim = runner.install(step, c.backend, new double[] {width, height, width},
+                SphereSimulation sim = runner.install(step, c.backend,
                         s -> start(s, c.side, width, height, c.substeps));
+                RigidRunner.Generation g = runner.generation();
+                // The picture binds the new feed, on the loop; then the feeds before it may go.
+                onLoop(harness, () -> {
+                    picture.show(g, new double[] {width, height, width});
+                    return null;
+                });
+                runner.shown(g.generation());
                 sim.slice(c.slice);
                 clock.discard();
                 built.countDown();
@@ -273,6 +274,36 @@ class BackendProfileTest {
         }
         sim.start(x, y, z, new float[n], new float[n], new float[n], r, im,
                 Spheres.params(DT / substeps, 0, -9.81, 0, width, height, width, 1, true));
+    }
+
+    /** A node showing the running generation's steps: a technique view of its feed, made again for each generation. */
+    private static final class Picture {
+        private final Node node;
+        private final Orbit orbit;
+        private TechniqueView view;
+
+        Picture(Node node, Orbit orbit) {
+            this.node = node;
+            this.orbit = orbit;
+        }
+
+        /** The loop's: {@code g}'s feed in a view of its own, the one before closed. */
+        void show(RigidRunner.Generation g, double[] extent) {
+            TechniqueView.Params params = new TechniqueView.Params();
+            RigidTechnique technique = new RigidTechnique(g.shape(), g.bodies(), extent, orbit, params);
+            TechniqueView made = TechniqueView.of(params, technique).bind(technique, RigidTechnique.SHOWN, g.feed())
+                    .size(512, 512);
+            node.image(made);
+            close();
+            view = made;
+        }
+
+        void close() {
+            if (view != null) {
+                view.close();
+                view = null;
+            }
+        }
     }
 
     /** Run {@code work} on the loop thread and hand back what it returned. */
