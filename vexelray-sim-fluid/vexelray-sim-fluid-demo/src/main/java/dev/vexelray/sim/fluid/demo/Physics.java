@@ -91,7 +91,7 @@ final class Physics implements AutoCloseable {
     private final PhysicsNews news;
     /** The application's device, on the queue lent to physics; null where none could be lent. */
     private final GpuContext context;
-    private final FlatRun flat = new FlatRun();
+    private final FlatRun flat;
     private final BoxRun box;
 
     private Scenario scenario;
@@ -110,6 +110,7 @@ final class Physics implements AutoCloseable {
         // On the timeline, as a step comes due: a sample, so a burst of them is one wake.
         world.onDue(() -> bus.publish(Messages.NEXT_TOPIC, new Next()));
         this.context = AppCompute.on(queue).orElse(null);
+        this.flat = new FlatRun(context);
         this.box = new BoxRun(context, ring);
     }
 

@@ -1,5 +1,6 @@
 package dev.vexelray.sim.fluid.demo;
 
+import dev.supirvast.vastir.tools.GpuContext;
 import dev.vexelray.sim.fluid.gui.ParticleSimulation;
 import dev.vexelray.sim.fluid.gui.Scales;
 import dev.vexelray.sim.fluid.gui.View;
@@ -25,7 +26,9 @@ import static dev.vexelray.sim.fluid.demo.Readout.Line;
  * world step. The grid the last one scattered onto is the picture: density as depth, momentum as discharge, both over
  * rest density, so velocity reads as momentum over mass just as it does for water.
  *
- * <p>The simulation is on a device of its own, and every readback waits on this lane, never on the frame's.
+ * <p>The simulation is on the application's device, on the compute queue it lends the physics, or on a device of its
+ * own where none could be lent. The picture is read back either way, since the debug view colours from host arrays, and
+ * every readback waits on this lane, never on the frame's.
  */
 final class FlatRun implements AutoCloseable {
 
@@ -49,6 +52,8 @@ final class FlatRun implements AutoCloseable {
     /** Volume drift past this, relative to the start, latches an alarm: the scheme conserves, so drift is a bug. */
     private static final double DRIFT_ALARM = 1e-4;
 
+    /** The application's device, on the queue lent to physics; null where none could be lent. */
+    private final GpuContext context;
     private ParticleSimulation sim;
     private Scenario scenario;
     private Scenario.Tuning tuning;
@@ -83,6 +88,11 @@ final class FlatRun implements AutoCloseable {
     /** The heat the particles started with, {@code Σ m·T}, which conduction must keep. */
     private double heatStart;
 
+    /** On {@code context}, the application's device as lent to physics, or each simulation on a device of its own if null. */
+    FlatRun(GpuContext context) {
+        this.context = context;
+    }
+
     /**
      * Starts {@code next} from its first step: a whole new simulation when the running one does not have its shape, made
      * here, which takes a good part of a second while the world waits.
@@ -100,7 +110,9 @@ final class FlatRun implements AutoCloseable {
             if (sim != null) {
                 sim.close();
             }
-            sim = new ParticleSimulation(N, N, count, false, heat, convection, relax, pump);
+            sim = context != null
+                    ? new ParticleSimulation(context, N, N, count, false, heat, convection, relax, pump)
+                    : new ParticleSimulation(N, N, count, false, heat, convection, relax, pump);
         }
         scenario = next;
         this.tuning = tuning;

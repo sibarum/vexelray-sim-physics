@@ -23,11 +23,6 @@ cannot be fixed from here at all.
       - **The rigid demo's ring** (vexelray-sim-rigid): its `ShownRing` and `ShownSlots` are what sim-core-gui's
         generic `ShownRing` and `KeptSlots` were made from; it can move onto them and drop its copies.
 
-- [ ] **The 2D simulation is on a device of its own.** `ParticleSimulation` makes its own `Accelerator`, so on the
-      physics lane it is a second Vulkan device beside the app's, and every picture is read back. It has no
-      constructor on a `GpuContext` as `ParticleSimulation3` has; with one it would run on the lent compute queue.
-      The readback stays either way, since `DebugView` colours from host arrays.
-
 - [ ] **The 3D flat picture costs the world its pace.** Drawn flat, a 3D scenario reads the whole `n³` grid back
       after every world step to integrate or slice it on the host: at 40³ that took the default dam break from 100%
       to 93% of real time. The surface needs no readback (the readings are read every sixth step). Integrating or
@@ -307,6 +302,6 @@ matters depends on the approach.
 - [ ] **The engine cannot dispatch compute inside a frame** (fix belongs in `vexelray`).
       `TechniqueContext` names pure compute only as a future technique kind. The 3D simulation goes round it: it runs
       on the window's own device, on the compute queue the application lends the physics lane, and the surface reads
-      a copy kept on that device with no readback. The 2D one is still on a device of its own (above), so every
-      picture is read back to the host and written into the window's storage buffer: cheap at 128², and the readback
-      is needed for the diagnostics anyway, but it is a copy that one device would not make.
+      a copy kept on that device with no readback. The 2D one runs there too, but `DebugView` colours from host
+      arrays, so every picture is read back to the host and written into the window's storage buffer: cheap at 128²,
+      and the readback is needed for the diagnostics anyway, but it is a copy that one device would not make.

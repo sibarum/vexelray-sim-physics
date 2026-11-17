@@ -34,8 +34,8 @@ modifiable:
   only once it is `mvn install`ed there.
 - `mvn install` runs the tests that take seconds. `-Pphysics` adds the ones that run seconds of simulated time: about
   eight minutes for the fluid's. `-Dflip.sweep=true` runs the fluid's sweeps and benchmarks, `-Drigid.sweep=true` the
-  rigid solvers'. The 2D `ParticleSimulation` has no test of its own outside the demo; the 3D one has
-  `PreparedSimulationTest` and `SharedGridMarchTest`.
+  rigid solvers'. The 2D `ParticleSimulation` has `ParticleSimulationTest` (on an application's device
+  against one of its own); the 3D one has `PreparedSimulationTest` and `SharedGridMarchTest`.
 - **Other sessions may be working in the siblings at the same time**, and reinstalling their jars mid-build. A burst of
   `NoClassDefFoundError: Could not initialize class ...Accelerator` across GPU tests that did not change is that, not a
   regression: compare `git log` in the sibling and the jar's time in `~/.m2` with when the run started, and run again

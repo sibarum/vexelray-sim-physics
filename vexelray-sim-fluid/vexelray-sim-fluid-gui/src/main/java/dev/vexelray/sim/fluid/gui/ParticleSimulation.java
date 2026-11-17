@@ -1,6 +1,7 @@
 package dev.vexelray.sim.fluid.gui;
 
 import dev.supirvast.vastir.tools.Accelerator;
+import dev.supirvast.vastir.tools.GpuContext;
 import dev.supirvast.vastir.tools.PassRunner;
 import dev.vexelray.sim.fluid.particle.FlipStep;
 import dev.vexelray.sim.fluid.particle.Scatter;
@@ -19,10 +20,11 @@ import java.util.List;
  * <p>Runs on the GPU when there is one and the scatter's needs fit it — f32 atomic add, subgroups of 32 — and
  * dispatch by dispatch on the CPU otherwise, through the same buffers.
  *
- * <p>Owning-thread only, and the owning thread is whichever made it: the device is its own, opened by the constructor,
- * so nothing else submits to it. That lets making one — slow, since it opens the device and lowers, validates and
- * compiles every kernel — be done on a worker, and the simulation handed to the thread that runs it, which owns it
- * from then on.
+ * <p>Owning-thread only. Made without a context, the device is its own, opened by the constructor, so nothing else
+ * submits to it, and the owning thread is whichever made it: making one — slow, since it opens the device and lowers,
+ * validates and compiles every kernel — can be done on a worker, and the simulation handed to the thread that runs it.
+ * Made on a {@link GpuContext}, it shares an application's device on the queue lent to it, and the owning thread is
+ * that queue's.
  */
 public final class ParticleSimulation implements AutoCloseable {
 
@@ -32,7 +34,7 @@ public final class ParticleSimulation implements AutoCloseable {
     private final boolean convection;
     private final boolean relax;
     private final boolean pump;
-    private final Accelerator accelerator = new Accelerator();
+    private final Accelerator accelerator;
     private final PassRunner runner;
     private long steps;
 
@@ -68,6 +70,23 @@ public final class ParticleSimulation implements AutoCloseable {
     /** As above, and with {@code pump}: a drain and a spout, set and changed through the parameters ({@code Pump.withPump}). */
     public ParticleSimulation(int nx, int ny, int particles, boolean tension, boolean heat, boolean convection,
             boolean relax, boolean pump) {
+        this(new Accelerator(), nx, ny, particles, tension, heat, convection, relax, pump);
+    }
+
+    /**
+     * As above, on a context somebody else made: an application's own device, on the compute queue it lends the
+     * physics, so the step is not a second device beside the window's. The context is left open by {@link #close()},
+     * which frees only what this made; close this first, then the context. Every call is then on the thread that owns
+     * the context's queue.
+     */
+    public ParticleSimulation(GpuContext context, int nx, int ny, int particles, boolean tension, boolean heat,
+            boolean convection, boolean relax, boolean pump) {
+        this(Accelerator.on(context), nx, ny, particles, tension, heat, convection, relax, pump);
+    }
+
+    private ParticleSimulation(Accelerator accelerator, int nx, int ny, int particles, boolean tension, boolean heat,
+            boolean convection, boolean relax, boolean pump) {
+        this.accelerator = accelerator;
         this.pump = pump;
         this.relax = relax;
         this.tension = tension;
