@@ -19,7 +19,7 @@ import java.lang.foreign.ValueLayout;
 import java.util.List;
 
 /**
- * Spheres or boxes, ray-traced straight from a step a simulation kept in a device-written feed ({@link FeedKeeper}): by
+ * Spheres or boxes, ray-traced straight from a step a simulation kept in a device-written feed ({@code FeedKeeper} (sim-core-gui)): by
  * {@link SphereShader} or {@link BoxShader}, as its {@link Shape} says, one fullscreen pass. A technique, so the host
  * calls it (vexelray-gui's {@code TechniqueView}), on the thread that records frames: it binds the feed's slot the
  * frame shows as {@link #SHOWN}, which the frame waits for inside the GPU, so nothing ever waits for physics.

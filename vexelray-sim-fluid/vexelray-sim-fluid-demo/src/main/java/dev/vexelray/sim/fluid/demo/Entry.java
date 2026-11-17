@@ -12,6 +12,7 @@ import dev.vexelray.text.TextLayout;
 
 import java.util.List;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -20,8 +21,8 @@ import java.util.function.Supplier;
  * <p>Every entry says when it applies, and is shown only then: a control that does nothing to the running simulation is
  * not there to be puzzled over. Hiding keeps the entry's node and everything attached to it, so it comes back as it was.
  *
- * <p>Two calls drive it, both on the main thread. {@link #refresh} reads a setting back from the model, and is made when
- * the model has changed; {@link #tick} is made every frame, and is what keeps a reading live and an entry shown only
+ * <p>Two calls drive it, both on the GUI thread. {@link #refresh} reads a setting back from the model, and is made when
+ * the model has changed; {@link #tick} is made on every beat of the window (Screen), and is what keeps a reading live and an entry shown only
  * where it applies. Each writes a node only when what it shows has changed, so a steady panel posts nothing.
  */
 abstract class Entry {
@@ -78,19 +79,26 @@ abstract class Entry {
     static final class Setting extends Entry {
 
         private final Property property;
+        private final Supplier<?> read;
         private final Node node;
         private final Node hint;
         private final Supplier<String> hintText;
         private String hintShown;
 
-        Setting(Gui gui, Property property, Supplier<String> says, BooleanSupplier applies, boolean inline) {
+        /**
+         * @param read  the setting as the model has it, shown by the row ({@link Property#show}), never announced
+         * @param write what the user picks, as the row announces it ({@link Property.Edits})
+         */
+        Setting(Gui gui, Property property, Supplier<?> read, Consumer<Object> write, Supplier<String> says,
+                BooleanSupplier applies, boolean inline) {
             super(applies);
             this.property = property;
+            this.read = read;
             this.hintText = says;
             Node label = gui.text(property.name()).width(Length.grow(1f))
                     .font(Look.UI).textSize(Look.LABEL).textColor(gui.theme().color(Role.INK));
             Node value = gui.text("").font(Look.UI).textSize(Look.SMALL).textColor(gui.theme().color(Role.ACCENT));
-            Node editor = property.editor(gui, value::text);
+            Node editor = property.editor(gui, value::text, write::accept);
             this.hint = gui.text(" ").width(Length.FILL)
                     .font(Look.UI).textSize(Look.SMALL).textColor(gui.theme().color(Role.DIM));
             Node head = gui.row().width(Length.FILL).gap(Look.GAP).alignItems(AlignItems.CENTER)
@@ -108,7 +116,7 @@ abstract class Entry {
 
         @Override
         void refresh() {
-            property.refresh();
+            property.show(read.get());
         }
 
         @Override

@@ -41,9 +41,9 @@ mvn install
 Builds everything here and runs the tests that take seconds. Tests that run seconds of simulated time and judge what
 happened run only with `-Pphysics`.
 
-**The demos are off for now.** On the 0.2 stack they do not compile until vexelray-gui has a way to show a picture made
-on the GPU ([device-feed.md](../vexelray-gui/docs/plans/device-feed.md), steps 2 and 4; their port is its step 5), so
-`mvn install` leaves them out. `-Pdemos` adds them back, and fails until then; the commands below are for after it.
+Both demos are on the 0.2 stack (ported 2026-11-17, vexelray-gui's
+[device-feed.md](../vexelray-gui/docs/plans/device-feed.md) step 5): their pictures are made on the GPU and drawn where
+they are. `mvn install` builds them.
 
 ```bash
 mvn -pl vexelray-sim-fluid/vexelray-sim-fluid-demo exec:exec

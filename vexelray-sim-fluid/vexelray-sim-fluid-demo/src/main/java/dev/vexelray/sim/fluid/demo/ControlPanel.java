@@ -43,6 +43,8 @@ final class ControlPanel {
     private final Metrics metrics;
     private final Node panel;
     private final List<Section> sections = new ArrayList<>();
+    private Button restoreAll;
+    private Button restoreScenario;
     private long seen = -1;
 
     ControlPanel(Gui gui, Controls controls, Metrics metrics) {
@@ -54,7 +56,7 @@ final class ControlPanel {
         sections.add(new Section(gui, "Speed and performance", performance(gui)));
         sections.add(new Section(gui, "Stability", stability(gui)));
 
-        Button restore = new Button(gui, "Reset every setting").onPress(controls::restoreAll);
+        Button restore = restoreAll = new Button(gui, "Reset every setting").name("restore.all");
         restore.node().width(Length.FILL);
         Node note = gui.text("Every setting also goes back to its default each time the app starts.")
                 .width(Length.FILL).font(Look.UI).textSize(Look.SMALL).textColor(gui.theme().color(Role.FAINT));
@@ -84,7 +86,20 @@ final class ControlPanel {
         return panel;
     }
 
-    /** Every frame: the settings read back if they changed, and every entry shown or hidden and its readings brought up. */
+    /** A button at {@code address} was pressed: whether it was one of the panel's, which is then acted on. */
+    boolean pressed(String address) {
+        if (address.equals(restoreAll.address())) {
+            controls.restoreAll();
+            return true;
+        }
+        if (address.equals(restoreScenario.address())) {
+            controls.restoreScenario();
+            return true;
+        }
+        return false;
+    }
+
+    /** Every beat: the settings read back if they changed, and every entry shown or hidden and its readings brought up. */
     void sync() {
         long now = controls.version();
         if (now != seen) {
@@ -119,17 +134,17 @@ final class ControlPanel {
     private List<Entry> picture(Gui gui) {
         List<Entry> entries = new ArrayList<>();
         entries.add(new Entry.Setting(gui,
-                Property.choice(SIDE, "Show the water as",
-                        List.of(new Option<>("3D surface", true), new Option<>("Flat picture", false)),
-                        controls::volume, controls::volume),
+                Property.choice("volume", SIDE, "Show the water as",
+                        List.of(new Option<>("3D surface", true), new Option<>("Flat picture", false))),
+                controls::volume, v -> controls.volume((Boolean) v),
                 () -> controls.volume()
                         ? "Drag the picture to turn it; scroll to zoom."
                         : "The box seen from the front, coloured by what you pick below.",
                 () -> three() && metrics.surfaceAvailable, false));
         entries.add(new Entry.Setting(gui,
-                Property.choice(SIDE, "Flat picture shows",
-                        List.of(new Option<>("All the way through", false), new Option<>("Middle slice", true)),
-                        controls::slice, controls::slice),
+                Property.choice("slice", SIDE, "Flat picture shows",
+                        List.of(new Option<>("All the way through", false), new Option<>("Middle slice", true))),
+                controls::slice, v -> controls.slice((Boolean) v),
                 () -> controls.slice()
                         ? "One layer through the middle of the box."
                         : "Everything from front to back added up, like an X-ray.",
@@ -137,7 +152,8 @@ final class ControlPanel {
         // One menu for each scenario, since each has its own views and its own names for them.
         for (Scenario s : Scenario.values()) {
             entries.add(new Entry.Setting(gui,
-                    new Pick<>(SIDE, "Colour shows", s.views(), v -> name(v, s), () -> controls.view(s), controls::show),
+                    new Pick<>("view." + s.name(), SIDE, "Colour shows", s.views(), v -> name(v, s)),
+                    () -> controls.view(s), v -> controls.show((View) v),
                     () -> describe(controls.view(s), s, controls.slice()),
                     () -> controls.scenario() == s && !surface(), false));
         }
@@ -186,7 +202,7 @@ final class ControlPanel {
                 }
             }
         }
-        Button restore = new Button(gui, "Restore this scenario's defaults").onPress(controls::restoreScenario);
+        Button restore = restoreScenario = new Button(gui, "Restore this scenario's defaults").name("restore.scenario");
         restore.node().width(Length.FILL);
         entries.add(new Entry.Plain(restore.node(), () -> true));
         return entries;
@@ -195,8 +211,8 @@ final class ControlPanel {
     private Entry knob(Gui gui, Scenario s, Scenario.Param p) {
         Knob k = p.knob();
         return new Entry.Setting(gui,
-                Dial.linear(SIDE, k.label(), p.min(), p.max(), k.step(), () -> controls.tuning(s).get(k),
-                        v -> controls.tune(k, v), k::format),
+                Dial.linear("knob." + s.name() + "." + k.key(), SIDE, k.label(), p.min(), p.max(), k.step(), k::format),
+                () -> controls.tuning(s).get(k), v -> controls.tune(k, ((Number) v).doubleValue()),
                 k::hint, () -> controls.scenario() == s, false);
     }
 
@@ -205,23 +221,22 @@ final class ControlPanel {
     private List<Entry> performance(Gui gui) {
         List<Entry> entries = new ArrayList<>();
         entries.add(new Entry.Setting(gui,
-                Dial.logarithmic(SIDE, "Playback speed", Controls.SLOWEST, Controls.FASTEST, 1, controls::timeScale,
-                        controls::speed, ControlPanel::speed),
+                Dial.logarithmic("speed", SIDE, "Playback speed", Controls.SLOWEST, Controls.FASTEST, 1,
+                        ControlPanel::speed),
+                controls::timeScale, v -> controls.speed(((Number) v).doubleValue()),
                 () -> "How fast simulated time runs: x1 is real time. Ask for more than the computer can do and the water "
                         + "slows down rather than the window, shown below.",
                 () -> true, false));
         entries.add(gauges(gui,
                 reading(gui, "Keeping up", () -> percent(metrics.keepingUp) + (lagging() ? ", slowed down" : ""),
                         this::lagging, () -> true),
-                reading(gui, "Frame time", this::frameTime, () -> false, () -> true),
-                reading(gui, "Drawing it", () -> String.format("%.1f ms a frame", metrics.workMs), () -> false,
-                        () -> true),
                 reading(gui, "A step of physics", () -> String.format("%.1f ms, one every %.1f ms", metrics.stepMs,
                         metrics.stepEveryMs), this::lagging, () -> true),
                 reading(gui, "Steps inside it", () -> String.valueOf(metrics.substeps), () -> false, () -> true)));
         entries.add(new Entry.Setting(gui,
-                Dial.logarithmic(SIDE, "Particles per cell", Controls.FEWEST_PARTICLES, Controls.MOST_PARTICLES, 1,
-                        controls::particles, controls::particles, v -> String.format("%.0f", v)),
+                Dial.logarithmic("particles", SIDE, "Particles per cell", Controls.FEWEST_PARTICLES,
+                        Controls.MOST_PARTICLES, 1, v -> String.format("%.0f", v)),
+                controls::particles, v -> controls.particles(((Number) v).doubleValue()),
                 () -> "Fewer particles run faster, but the water gets lumpier. Changes blend in over a few seconds.",
                 this::three, false));
         for (Scenario s : Scenario.values()) {
@@ -240,25 +255,21 @@ final class ControlPanel {
         return entries;
     }
 
-    private String frameTime() {
-        double ms = metrics.frameMs;
-        return ms <= 0 ? "-" : String.format("%.1f ms (%.0f fps)", ms, 1000 / ms);
-    }
-
     // --- stability ------------------------------------------------------------------------------------------
 
     private List<Entry> stability(Gui gui) {
         List<Entry> entries = new ArrayList<>();
         entries.add(new Entry.Setting(gui,
-                Property.choice(SIDE, "Time step",
-                        List.of(new Option<>("Safe", true), new Option<>("Too big", false)),
-                        () -> controls.courant() <= Controls.STABLE_COURANT, controls::stable),
+                Property.choice("time-step", SIDE, "Time step",
+                        List.of(new Option<>("Safe", true), new Option<>("Too big", false))),
+                () -> controls.courant() <= Controls.STABLE_COURANT, v -> controls.stable((Boolean) v),
                 () -> "Each step has to be short enough that sound cannot skip past a grid cell. Too big breaks that on "
                         + "purpose, to show what an unstable simulation looks like.",
                 () -> true, false));
         entries.add(new Entry.Setting(gui,
-                Dial.logarithmic(SIDE, "Step size", Controls.SMALLEST_STEP, Controls.LARGEST_STEP, 1, controls::stepScale,
-                        controls::stepScale, v -> "x" + String.format("%.2f", v)),
+                Dial.logarithmic("step-size", SIDE, "Step size", Controls.SMALLEST_STEP, Controls.LARGEST_STEP, 1,
+                        v -> "x" + String.format("%.2f", v)),
+                controls::stepScale, v -> controls.stepScale(((Number) v).doubleValue()),
                 () -> "Bigger steps get through simulated time faster on a slow computer, but past about x1.5 the water "
                         + "can blow up. Watch the step safety below.",
                 this::three, false));

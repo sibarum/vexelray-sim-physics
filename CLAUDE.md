@@ -5,9 +5,9 @@
 
 | Folder | What it is |
 | --- | --- |
-| `vexelray-sim-core` | What the simulations share: `AppCompute` (the lent compute queue), `ShownRing` and `KeptSlots` (finished steps to a picture), `Orbit`, `Dial`, `DemoLook`. Infrastructure, never technique. Code the fluid and the rigid bodies both need goes here, not in both |
+| `vexelray-sim-core` | What the simulations share: `AppCompute` (the lent compute queue), `FeedKeeper` (finished steps into a device-written feed), `OrbitControl`, `Orbit`, `Dial`, `DemoLook`. Infrastructure, never technique. Code the fluid and the rigid bodies both need goes here, not in both |
 | `vexelray-sim-fluid` | The fluid solver and its experiments, and the Fluid Sim demo |
-| `vexelray-sim-rigid` | The rigid-body solver and its experiments, and the Rigid Sim demo. The demo whose pattern the fluid's follows: its `docs/physics-timing.md` is the plan for how physics is run and shown; read it and its latest commits before trusting the fluid's TODO about "the pattern" |
+| `vexelray-sim-rigid` | The rigid-body solver and its experiments, and the Rigid Sim demo. The demo whose pattern the fluid's follows: its `docs/physics-timing.md` is the 0.1 plan for how physics is run and shown, and its 0.2 port (2026-11-17) is what the fluid's followed |
 | `vexelray-sim-physics-core`, `-gui` | The two coupled both ways, and the front door. [docs/](docs) at the root is the coupling's |
 
 **The fluid and the rigid bodies do not depend on each other**, and the coupling belongs to neither. Keep it so: a
@@ -48,9 +48,17 @@ modifiable:
 The processor turns these into compile errors, with good messages; knowing them first saves a round trip.
 
 - **A message crossing a lane must be deeply immutable** (T2.4): records, primitives, strings, enums. A record holding
-  a `Map` or `List` is refused, which is why `Scenario.Tuning` is a record of doubles and a bitmask.
-- **`COALESCE_LATEST` is a mailbox of one** whose message is replaced: right for samples (`Tune`, `Look`, `Next`) and
-  for `Start`, where only the newest start is worth making. An edge (`Step`) keeps the default `FAIL` with a capacity.
+  a `Map` or `List` is refused, which is why `Scenario.Tuning` is a record of doubles and a bitmask and the fluid's
+  readout lines travel as `Messages.Lines`. A `Feed` may cross: it is how a picture's feed reaches the window.
+- **A topic's kind is its policy** (T4.1): `Topic.state(P.class)` keeps the newest only, right for samples (`Tune`,
+  `Look`, `Next`, `Start`, `Report`); `Topic.edge(P.class)` delivers every one (`Step`, `Shown`). Parts send through a
+  `Sender<P>` they take in their constructor, never the raw bus.
+- **No application code runs on the main thread** (T7.1): no `@MainThread`, no `@BeforeFrame`, no `GuiApp`. The window
+  is a `@View` (each demo's `Screen`), its told half `@Subscribe` methods, its asked half one static `@Draw` that sets
+  `Drawn` numbers. Nothing is shared through `@Provides` between a lane and the window (T2.6); `KronoGui` is the
+  host's, so each physics lane keeps its own clock on the framework's `Timer`.
+- **A component sending its own message back to back is one chain**, which the bus stops as a loop at 64 hops; a
+  step due at once is a 1 ns `Timer.after`, and a `Timer` refuses a zero wait.
 - **Placement is declared, never written.** `Placements` is public only because generated code needs it; calling it
   from a hand-written wiring is what rulings 1 and 2 in vexelray-framework's `components.md` closed. A component means
   generated wiring.
@@ -58,21 +66,17 @@ The processor turns these into compile errors, with good messages; knowing them 
   at run time, so `Controls.asProperties` turns their flags into properties before the framework parses the command
   line. A new setting is added to `Controls.keys()`; one that is removed goes in `Controls.RETIRED`, so `forget` still
   clears it from an old settings file.
-- **A provider may take `Shell`** (it is then built in `ATTACH`). `Session` does, for `shell.deadline` and
-  `shell.wake`. `Settings` and `Launch` are there from `CONFIG`.
-- **A part built before the window must hold nothing made on the device**: it is closed after the device is. `Ui`
-  builds the views; `Session` closes them.
+- **Widgets announce, they do not call back**: a button sends `Button.Pressed` at its address (`name(...)`), keys are
+  `Keymap.action(...).sends(sender, message)`, a `Property` row shows a told value (`show`) and announces an edit
+  (`Edits`). `children(...)` appends; `arrange(...)` replaces.
 
 ## Running and driving the demos
 
-**The rigid demo is on 0.2** and in the default build (ported 2026-11-17). **The fluid demo is off until its port**
-(root `docs/TODO.md`, first item): the default build leaves it out, and `-Pdemos` adds it. The fluid notes below are
-from 0.1, and will hold again.
-
-From the root, once installed:
+**Both demos are on 0.2** and in the default build (ported 2026-11-17). From the root, once installed:
 
 ```bash
 mvn -o -pl vexelray-sim-rigid/vexelray-sim-rigid-demo exec:exec -Dautomation=0
+mvn -o -pl vexelray-sim-fluid/vexelray-sim-fluid-demo exec:exec -Dautomation=0
 ```
 
 On the rigid demo:
@@ -97,14 +101,14 @@ It prints `automation: localhost:<port>`. Drive it with **`ottermate`**, which i
 
 `--launch` starts the demo, reads its port, runs the script and shuts it down. What has worked, on the fluid demo:
 
-- `await readout.scenario <text>` before anything else, since the first start is made on the physics lane; then
+- `await readout.time running` before anything else, since the first start is made on the physics lane; then
   `find readout.` reads every readout line at once (time, steps, world speed, drift, alarms), which says more than a
   screenshot. `shot <path>` takes the window; look at it.
-- The scenario list's buttons are `@scenario.<name>` (`find Water` gives the ref to `click`), the transport is
-  `@transport.*`.
-- **After clicking a button, SPACE presses that button, not the pause shortcut.** Use the Pause button (`find Resume`
-  / `find Pause`) or another key. `settle` between keys; keys sent back to back have been lost before (see the TODO).
-- Close it by clicking the window's close box, which runs the shutdown order; `target/logs/` (`target-linux/logs/` on Linux) has the log and the probe.
-- Things worth reading off the readout when checking timing: `world at N%` (the `Dilated` clock's dilation: 100% is
-  real time, lower is the world slowed, by design), `a step every N ms`, and the panel's frame time, which should
-  stay at the display's rate whatever the physics costs.
+- The scenario list's buttons are `@scenario.<enum name>` (`scenario.dam_break`, `scenario.dam_break_3d`), the
+  transport is `@transport.reset`, `.pause`, `.step`. The view keys are `DIGIT_1` to `DIGIT_8`; `D` switches the 3D
+  water between its surface and a flat picture.
+- **After clicking a button, SPACE presses that button, not the pause shortcut.** Use the Pause button or another key.
+- Close it with `click 1505,16` (the close box at the size it opens at here), which runs the shutdown order and logs
+  `stopped: fluid-sim`; `target/logs/` (`target-linux/logs/` on Linux) has the log and the probe.
+- Things worth reading off the readout when checking timing: `world at N%` (the physics lane's clock: 100% is real
+  time, lower is the world slowed, by design) and `a step every N ms`.

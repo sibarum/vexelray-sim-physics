@@ -24,7 +24,7 @@ public interface RigidSimulation extends AutoCloseable {
     /** The last step's {@code shown}, read back to the host, for a picture on another device. */
     int[] readShown();
 
-    /** The resident {@code shown}, for {@link FeedKeeper} to copy from on the same device; null on the CPU. */
+    /** The resident {@code shown}, for {@code FeedKeeper} (sim-core-gui) to copy from on the same device; null on the CPU. */
     ResidentBuffer shown();
 
     /** The accelerator it runs on; null on the CPU. */

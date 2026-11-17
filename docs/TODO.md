@@ -1,21 +1,5 @@
 # TODO
 
-- [ ] **The fluid demo's port to 0.2**: vexelray-gui's
-      [device-feed.md](../../vexelray-gui/docs/plans/device-feed.md) step 5, second half. **The rigid demo is ported
-      (2026-11-17) and is the pattern**: its physics a component lent the compute queue and `Feeds`, keeping each step
-      in a device-written feed through SupirVast's `Accelerator.borrow` and `borrowTimeline` (`RigidRunner`,
-      `FeedKeeper`); its picture a technique reading the feed (`RigidTechnique`) in a `TechniqueView`; its window a
-      `@View` (`Screen`) that binds each simulation's feed and sets the blend in `@Draw`; its clock the physics lane's own,
-      on the framework's `Timer`; nothing shared, every crossing a message. vexelray-sim-rigid's `docs/TODO.md` lists
-      what it left (the `@Source` the plan asks for, Kronometer's clock, the frame measured against step 0). The fluid
-      demo is still out of the default build, in the root pom's `demos` profile (`mvn install -Pdemos` builds it, and
-      fails), and moving it back into `vexelray-sim-fluid`'s `<modules>` is part of its port. It fails on
-      `@MainThread`/`@BeforeFrame` drawing, the `GuiApp`, a raw `Atchung`, `Topic.of`, and `ShownRing`, `PhysicsNews`
-      and the `Dilated` clock shared through `@Provides` (checked 2026-11-12). Once it is ported, sim-core-gui's
-      `ShownRing`, `KeptSlots` and `AppCompute`'s drawing-queue half can go. Things the rigid port learnt the hard way:
-      `children(...)` appends on 0.2 (`arrange` replaces); a button announces `Button.PRESSED` rather than calling back;
-      keys are `Keymap.action(...).sends(...)`; a `Timer` refuses a zero wait; and while the world runs, `ottermate
-      settle` never settles, so a script awaits a reading instead.
 - [ ] **Namespaced buffers** in SupirVast's pass types (`dev.supirvast.vastir.pass`) and `PassRunner`, so two
       simulations' passes can be recorded into one sequence without their names colliding.
 - [ ] **The boundary contract** in `vexelray-sim-core`: a solid as the fluid sees it, and the force and torque the

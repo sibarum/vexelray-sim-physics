@@ -7,9 +7,9 @@ package dev.vexelray.sim.fluid.demo;
  * <p>The {@link Readout} has these and more as lines of text, for whoever is debugging the solver. This is the same
  * figures as numbers, so the panel can phrase them for whoever is only trying to make it run smoothly, colour a number
  * that is out of bounds, and show none of it where it does not apply. Most come from the physics lane's latest report
- * ({@link PhysicsNews}); the frame's own and the world clock's are the session's.
+ * ({@link Messages.Report}); the window's own are {@link Screen}'s.
  *
- * <p>Main thread only: the session writes it in the frame and the panel reads it in the same frame, before.
+ * <p>The GUI thread's: {@link Screen} writes it from each report and the panel reads it on the window's beat.
  */
 final class Metrics {
 
@@ -24,10 +24,6 @@ final class Metrics {
     double keepingUp = 1;
     /** The fluid's steps in a world step. */
     int substeps;
-    /** Wall time between frames, smoothed, in ms. */
-    double frameMs;
-    /** The part of a frame spent on the simulation's picture and readings, smoothed, in ms. */
-    double workMs;
     /** What a world step costs on the physics lane, readbacks included, in ms. */
     double stepMs;
     /** The time between finished world steps, as the world's clock predicts it, in ms. */
@@ -74,7 +70,7 @@ final class Metrics {
     }
 
     /** The physics lane's figures, from its latest report. */
-    void take(PhysicsNews.Figures f) {
+    void take(Messages.Figures f) {
         three = f.three();
         surfaceAvailable = f.surface();
         simTime = f.simTime();

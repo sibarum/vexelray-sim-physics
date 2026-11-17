@@ -407,20 +407,6 @@ contacts a step unsolved on the pile of 4096.
       patch.
 - [ ] **Contact against static SDF geometry**, the same field the fluid meets.
 - [ ] **Rest costs nothing**: bodies that have settled sleep.
-- [ ] **Let the demo's pattern settle, then hand it to the fluid.** The demo is built: its timing is Kronometer's
-      (a fixed rate in a playback tempo, its steps given to the render thread by a `Handoff`, the picture blended by
-      `Handoff.phase`). What it needed that was not a rigid body's went to its natural level:
-      - Kronometer: `Handoff`.
-      - SupirVast: `PassRunner`, `Body.and` and `Body.or`, with `Body` and the pass types moved down from sim-core.
-      - sim-core-gui: `AppCompute`, `OrbitControl` and `DemoLook`.
-
-      Still the demo's own, and to be weighed once the fluid's turn shows which parts are shared: `Controls`,
-      `Panel`, `Readings` and `Screen`. vexelray-sim-fluid's `docs/TODO.md` has the refactor.
-
-      **Since the 0.2 port (2026-11-17) the pattern is different**, and it is the one to hand on: `Physics` a component
-      lent the compute queue and `Feeds`, keeping each step in a device-written feed (`RigidRunner`, `FeedKeeper`);
-      `Screen` a `@View` that binds each simulation's feed in a `RigidTechnique` and sets its blend in `@Draw`; nothing
-      shared, every crossing a message. The `Handoff` paragraph above is the 0.1 demo's.
 - [ ] **A grid in the picture as well as the solver.** The view tests every sphere for every pixel: 1.4 ms for 343
       spheres at 768², and 4.1 ms for the demo's pile of 1000, now that the solve searches a grid and the picture
       is the dearer half. The view can read the same `starts` and `order`.

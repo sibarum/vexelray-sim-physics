@@ -224,7 +224,7 @@ final class FlatRun implements AutoCloseable {
                 d.maxDepth()));
         lines.put(Line.HEAT, heatReading());
         lines.put(Line.ALARM, alarms.isEmpty() ? "" : "ALARM  " + String.join("\n       ", alarms.values()));
-        PhysicsNews.Figures figures = new PhysicsNews.Figures(false, true, simTime, dt, substeps, stepMs, p.courant(),
+        Messages.Figures figures = new Messages.Figures(false, true, simTime, dt, substeps, stepMs, p.courant(),
                 Diagnostics.COURANT_LIMIT, p.highDensity(), COMPRESSION_ALARM, Metrics.plain(alarms), sim.particles(),
                 sim.particles(), N);
         return new Physics.Observation(state, N, N, scales, dt, "particles · MLS-MPM, weakly compressible", lines,

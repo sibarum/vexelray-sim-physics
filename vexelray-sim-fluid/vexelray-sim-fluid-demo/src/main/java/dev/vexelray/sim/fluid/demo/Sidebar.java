@@ -39,7 +39,8 @@ final class Sidebar {
                 if (s.group() != group) {
                     continue;
                 }
-                Button button = new Button(gui, s.title()).kind(Button.Kind.GHOST).onPress(() -> controls.select(s));
+                Button button = new Button(gui, s.title()).kind(Button.Kind.GHOST)
+                        .name("scenario." + s.name().toLowerCase(java.util.Locale.ROOT));
                 button.node().width(Length.FILL);
                 gui.landmark("scenario." + s.name().toLowerCase(java.util.Locale.ROOT), button.node());
                 buttons.put(s, button);
@@ -65,6 +66,17 @@ final class Sidebar {
 
     Node node() {
         return panel;
+    }
+
+    /** A button at {@code address} was pressed: whether it was a scenario's, which is then selected. */
+    boolean pressed(String address) {
+        for (Map.Entry<Scenario, Button> b : buttons.entrySet()) {
+            if (address.equals(b.getValue().address())) {
+                controls.select(b.getKey());
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Marks the running scenario and describes it; does nothing while it is the one already marked. */

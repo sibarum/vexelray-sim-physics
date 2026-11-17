@@ -20,7 +20,9 @@ final class Dock {
 
     private final Controls controls;
     private final Metrics metrics;
+    private final Button reset;
     private final Button pause;
+    private final Button step;
     private final Node status;
     private final ControlPanel panel;
     private final Node node;
@@ -30,13 +32,15 @@ final class Dock {
     Dock(Gui gui, Controls controls, Metrics metrics, Readout readout) {
         this.controls = controls;
         this.metrics = metrics;
-        Button reset = new Button(gui, "Reset").onPress(controls::reset);
-        pause = new Button(gui, "Pause").onPress(controls::togglePause);
-        Button step = new Button(gui, "Step").onPress(controls::step);
+        reset = new Button(gui, "Reset").name("transport.reset");
+        pause = new Button(gui, "Pause").name("transport.pause");
+        step = new Button(gui, "Step").name("transport.step");
         for (Button b : new Button[] {reset, pause, step}) {
             b.node().width(Length.grow(1f));
         }
+        gui.landmark("transport.reset", reset.node());
         gui.landmark("transport.pause", pause.node());
+        gui.landmark("transport.step", step.node());
         Node transport = gui.row().width(Length.FILL).gap(Look.GAP).children(reset.node(), pause.node(), step.node());
         status = gui.text(" ").width(Length.FILL).font(Look.UI).textSize(Look.SMALL)
                 .textColor(gui.theme().color(Role.DIM));
@@ -58,7 +62,21 @@ final class Dock {
         return node;
     }
 
-    /** Every frame: the transport and the status line, and the panel's settings and readings. */
+    /** A button at {@code address} was pressed: whether it was the transport's or the panel's, which is then acted on. */
+    boolean pressed(String address) {
+        if (address.equals(reset.address())) {
+            controls.reset();
+        } else if (address.equals(pause.address())) {
+            controls.togglePause();
+        } else if (address.equals(step.address())) {
+            controls.step();
+        } else {
+            return panel.pressed(address);
+        }
+        return true;
+    }
+
+    /** Every beat: the transport and the status line, and the panel's settings and readings. */
     void sync() {
         boolean isPaused = controls.paused();
         if (paused == null || isPaused != paused) {

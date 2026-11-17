@@ -1,9 +1,11 @@
 package dev.vexelray.sim.fluid.demo;
 
 import dev.supirvast.vastir.tools.GpuContext;
-import dev.vexelray.sim.core.gui.KeptSlots;
-import dev.vexelray.sim.core.gui.ShownRing;
-import dev.vexelray.sim.fluid.gui.FluidView3;
+import dev.vexelray.gui.core.Feed;
+import dev.vexelray.gui.core.Feeds;
+import dev.vexelray.gui.core.app.ComputeQueue;
+import dev.vexelray.sim.core.gui.FeedKeeper;
+import dev.vexelray.sim.fluid.gui.SurfaceTechnique;
 import dev.vexelray.sim.fluid.gui.ParticleSimulation3;
 import dev.vexelray.sim.fluid.gui.Scales;
 import dev.vexelray.sim.fluid.particle.Flip3;
@@ -11,7 +13,7 @@ import dev.vexelray.sim.fluid.particle.ParticleDiagnostics;
 import dev.vexelray.sim.fluid.particle.Plastic3;
 
 import java.util.EnumMap;
-import java.util.HashMap;
+import java.util.TreeMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Random;
@@ -20,7 +22,7 @@ import static dev.vexelray.sim.fluid.demo.Readout.Line;
 
 /**
  * The three-dimensional scenarios, on the physics lane: one walled box of water, stepped a world step at a time, kept
- * for the surface view in a {@link ShownRing} on the device, and seen flat, from the front, as either its depth
+ * for the surface view in a device-written feed, and seen flat, from the front, as either its depth
  * integrated along z, which is the water as an X-ray sees it, or a slice through the middle of it.
  *
  * <p>The flat picture colours a grid of {@code h, hu, hv}. Integrated along z, {@code h} is the water's thickness in
@@ -28,12 +30,13 @@ import static dev.vexelray.sim.fluid.demo.Readout.Line;
  * speed views mean anything in either: the Froude and Courant views rebuild a wave speed from {@code h}, which is a
  * thickness here and not a depth.
  *
- * <h2>The ring</h2>
+ * <h2>The feed</h2>
  *
  * On the compute queue the application lent, the simulation is on the device the window draws on, and each step's grid
- * mass is copied into a slot of the ring ({@link KeptSlots}), which the surface marches while the next step runs. A new
- * simulation brings new slots: the old one is freed only once the frame has moved past its slots, which the ring says.
- * Where no queue could be lent, the simulation is on a device of its own and there is no surface, only the flat picture.
+ * mass is copied into a slot of a device-written feed ({@link FeedKeeper}), which the surface marches while the next step
+ * runs. A new simulation brings a new feed, a generation: the old simulation is freed at once, since the feed holds
+ * copies, and the old feed once the window says it draws a newer one ({@link #shown}). Where no queue could be lent, the
+ * simulation is on a device of its own and there is no surface, only the flat picture.
  */
 final class BoxRun implements AutoCloseable {
 
@@ -52,19 +55,31 @@ final class BoxRun implements AutoCloseable {
     /** The slime's damping, as a share of the most a step takes: enough to still its shivering in a few wobbles. */
     private static final double DAMPING_SHARE = 0.1;
 
+    /** Slots in a feed: one shown, one waiting out the frames that showed it, one landing, one being written. */
+    private static final int SLOTS = 4;
+
+    /**
+     * A simulation's feed, as the window draws it.
+     *
+     * @param id   counts up from one, a feed each simulation that has one
+     * @param feed where its steps are kept
+     * @param grid what its slots hold
+     */
+    record Generation(long id, Feed feed, SurfaceTechnique.Grid grid) {
+    }
+
     /** The application's device, on the queue lent to physics; null where none could be lent. */
     private final GpuContext context;
-    private final ShownRing<FluidView3.Grid> ring;
-    /** Every simulation not yet freed, and its slots, by its ring generation, the running one included. */
-    private final Map<Long, ParticleSimulation3> sims = new HashMap<>();
-    private final Map<Long, KeptSlots> slotsOf = new HashMap<>();
+    private final Feeds feeds;
+    private final ComputeQueue writer;
+    /** Each generation's feed not yet closed, by its id. */
+    private final TreeMap<Long, Feed> feedsOf = new TreeMap<>();
     private final Map<String, String> alarms = new LinkedHashMap<>();
 
     private ParticleSimulation3 sim;
-    private KeptSlots slots;
+    private FeedKeeper keeper;
+    private Generation current;
     private long generation;
-    /** Steps kept in the current generation's slots: the value its timeline has reached. */
-    private long kept;
 
     private Scenario scenario;
     private Scenario.Tuning tuning;
@@ -91,14 +106,25 @@ final class BoxRun implements AutoCloseable {
     private int settle;
     private double initialMass;
 
-    BoxRun(GpuContext context, ShownRing<FluidView3.Grid> ring) {
+    /**
+     * @param context the application's device, on the queue lent to physics; null where none could be lent
+     * @param feeds   where the surface's feeds are made
+     * @param writer  the queue lent to physics, which writes them
+     */
+    BoxRun(GpuContext context, Feeds feeds, ComputeQueue writer) {
         this.context = context;
-        this.ring = ring;
+        this.feeds = feeds;
+        this.writer = writer;
     }
 
-    /** Whether the running simulation keeps its steps in the ring, for a surface to be drawn from. */
+    /** Whether the running simulation keeps its steps in a feed, for a surface to be drawn from. */
     boolean surface() {
-        return slots != null;
+        return keeper != null;
+    }
+
+    /** The running simulation's feed, for the window to draw; null when it has none. */
+    Generation generation() {
+        return keeper == null ? null : current;
     }
 
     /** The scenario's density in a cell of this box: the cell's centre looked up in the grid the scenario was written for. */
@@ -185,58 +211,45 @@ final class BoxRun implements AutoCloseable {
     }
 
     /**
-     * {@code made} in place of the running simulation. On the application's device it brings slots, and a generation of
-     * the ring the frame moves to once it takes from it; the old simulation is freed when the frame has. On a device of
-     * its own nothing draws from it but the flat picture, so the old one goes at once.
+     * {@code made} in place of the running simulation, which goes at once: what the window draws of it is copies in its
+     * feed. On the application's device {@code made} brings a feed of its own, a generation.
      */
     private void install(ParticleSimulation3 made, int n) {
-        if (sim != null && slots == null) {
-            sim.close();                               // nothing draws from a simulation with no slots
-        }
+        freeRunning();
         if (made.onGpu() && context != null) {
+            SurfaceTechnique.Grid grid = new SurfaceTechnique.Grid(n, n, n, RHO0);
+            Feed feed = feeds.buffers(SLOTS, FeedKeeper.bytes(grid.words()), writer);
             generation++;
-            kept = 0;
-            slots = made.keptSlots();
-            sims.put(generation, made);
-            slotsOf.put(generation, slots);
-            ring.install(slots.generation(generation, new FluidView3.Grid(n, n, n, RHO0)));
-        } else {
-            if (slots != null) {
-                ring.install(null);                    // the last one with slots goes once the frame lets go of them
-            }
-            slots = null;
+            feedsOf.put(generation, feed);
+            keeper = made.keeper(feed);
+            current = new Generation(generation, feed, grid);
         }
         sim = made;
     }
 
-    /**
-     * The running scenario is not one of these any more. The simulation stays until the frame has let go of its slots,
-     * since it may be drawing one; one with no slots goes at once.
-     */
+    /** The running scenario is not one of these any more: the simulation goes, and its feed once the window moves on. */
     void leave() {
-        if (sim == null) {
-            return;
-        }
-        if (slots != null) {
-            ring.install(null);
-        } else {
-            sim.close();
-        }
-        sim = null;
-        slots = null;
+        freeRunning();
     }
 
-    /** Frees every simulation the frame has moved past: its slots, then it. As often as there is a step. */
-    void collect() {
-        for (ShownRing.Generation<FluidView3.Grid> old : ring.retired()) {
-            KeptSlots s = slotsOf.remove(old.id());
-            if (s != null) {
-                s.close();
-            }
-            ParticleSimulation3 freed = sims.remove(old.id());
-            if (freed != null) {
-                freed.close();
-            }
+    /** The window draws generation {@code shown} now: the feeds before it are closed, since nothing will show them. */
+    void shown(long shown) {
+        Map<Long, Feed> older = feedsOf.headMap(shown, false);
+        for (Feed feed : older.values()) {
+            feed.close();
+        }
+        older.clear();
+    }
+
+    /** The running simulation and its keeper, once its copies are done; not its feed, which the window may show. */
+    private void freeRunning() {
+        if (keeper != null) {
+            keeper.close();
+            keeper = null;
+        }
+        if (sim != null) {
+            sim.close();
+            sim = null;
         }
     }
 
@@ -297,7 +310,7 @@ final class BoxRun implements AutoCloseable {
         materials();
     }
 
-    /** One world step: the fluid's steps that fill it, the level of detail moved along, and the step kept in the ring. */
+    /** One world step: the fluid's steps that fill it, the level of detail moved along, and the step kept in the feed. */
     void step() {
         sim.advance(substeps);
         refine();
@@ -309,20 +322,18 @@ final class BoxRun implements AutoCloseable {
         return simTime;
     }
 
-    /** The state as it stands kept again, as though it were a new step: for a frame that let go of the ring. */
+    /** The state as it stands kept again, as though it were a new step: for a window that has just asked for the surface again. */
     void keepAgain() {
         if (sim != null) {
             keep();
         }
     }
 
-    /** The step just taken, in the ring's next slot, once it is there; nothing where there is no ring. */
+    /** The step just taken, in a free slot of the feed, handed over at submission; nothing where there is no feed. */
     private void keep() {
-        if (slots == null) {
-            return;
+        if (keeper != null) {
+            keeper.keep(System.nanoTime());
         }
-        slots.keep(ring.back(), ++kept).await();
-        ring.publish(kept, System.nanoTime());
     }
 
     /**
@@ -404,7 +415,7 @@ final class BoxRun implements AutoCloseable {
             }
         }
         lines.put(Line.ALARM, alarms.isEmpty() ? "" : "ALARM  " + String.join("\n       ", alarms.values()));
-        PhysicsNews.Figures figures = new PhysicsNews.Figures(true, surface(), simTime, dt, substeps, stepMs,
+        Messages.Figures figures = new Messages.Figures(true, surface(), simTime, dt, substeps, stepMs,
                 p.courant(), COURANT_ALARM, p.highDensity(), COMPRESSION_ALARM, Metrics.plain(alarms), sim.particles(),
                 active, n);
         return new Physics.Observation(state, n, n, scales, dt, "particles · MLS-MPM, three dimensions", lines,
@@ -430,24 +441,14 @@ final class BoxRun implements AutoCloseable {
         return state;
     }
 
-    /**
-     * After the lane has stopped and the frame has drawn its last: every simulation and its slots, the running one
-     * included. Slots go before the simulation they are beside.
-     */
+    /** After the lane has stopped: the running simulation and its keeper, then every feed. */
     @Override
     public void close() {
-        for (KeptSlots s : slotsOf.values()) {
-            s.close();
+        freeRunning();
+        for (Feed feed : feedsOf.values()) {
+            feed.close();
         }
-        slotsOf.clear();
-        for (ParticleSimulation3 s : sims.values()) {
-            s.close();
-        }
-        sims.clear();
-        if (sim != null && slots == null) {
-            sim.close();
-        }
-        sim = null;
-        slots = null;
+        feedsOf.clear();
+        current = null;
     }
 }

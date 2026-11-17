@@ -8,24 +8,28 @@ cannot be fixed from here at all.
 
 ## Next
 
-- [ ] **Finish the refactor onto the pattern the rigid demo sets.** The runners are `PassRunner`s, and the timing is
-      the rigid demo's physics timing plan (vexelray-sim-rigid `docs/physics-timing.md`, stages 3 to 5): `Physics` is a
-      component on its own lane, lent the app's compute queue, paced by a `Dilated` 60 Hz world clock, handing flat
-      pictures through `FlatPictures` and the 3D surface through sim-core-gui's `ShownRing` and `KeptSlots`; the wiring
-      is generated. What is left:
-      - **Shared pieces**: `Look` is sim-core-gui's `DemoLook`. `FluidView3`'s drag and wheel handling is
-        `OrbitControl`.
-      - **The panel**: whatever of `Controls`, `ControlPanel`, `Dock`, `Sidebar`, `Readout` and `Metrics` turns out
-        to be the same as the rigid demo's `Controls`, `Panel` and `Readings` goes to sim-core-gui. The rigid demo
-        uses vexelray-gui's own `Inspector` for its rows, which may cover much of `ControlPanel` and `Entry`.
-      - **The fades**: `Session`'s view and new-start blends are still timed by `System.nanoTime` on the frame. They
-        are the wall's, as they should be, but would read better as Kronometer curves on the timeline.
-      - **The 0.2 port**, which is most of what is left, since the rigid demo has made it (2026-11-17): its physics
-        keeps each step in a device-written feed (`RigidRunner`, `FeedKeeper`, on SupirVast's `Accelerator.borrow`),
-        its picture is a technique reading the feed (`RigidTechnique`), its window a `@View` (`Screen`), its clock the
-        physics lane's own. The 3D surface would go the same way, and sim-core-gui's `ShownRing`, `KeptSlots` and
-        `AppCompute` with it; the flat pictures, read back on the host, could stay a feed of pictures. The root
-        `docs/TODO.md` has the port's entry.
+- [ ] **What the 0.2 port (2026-11-17) left.** The demo runs on 0.2 as the rigid one does: `Physics` a component lent
+      the compute queue and `Feeds`, each picture kept in a device-written feed (`FeedKeeper`), `SurfaceTechnique` and
+      `FieldTechnique` drawing them, `Screen` a `@View`, the world's clock the lane's own. Left:
+      - **The flat picture is not blended between steps any more.** 0.1 lerped the two newest host pictures by the
+        clock's phase; a feed slot holds one step. Keeping the step before in the slot too (ten planes) and lerping in
+        `FieldShader` by a param would bring it back, as `RigidTechnique` does for its bodies.
+      - **A new start no longer fades in over the last picture.** 0.1 blended the old picture into the new start's
+        first for a quarter second; the feed of the new start's grid replaces the old at once when its size changes.
+      - **The panel runs on a 50 ms beat** (`Screen.beat`), because it asks the controls what applies rather than being
+        told: the editors, keys and buttons change `Controls`, and the beat reads it back and tells physics. A panel
+        told by each change (as the rigid demo's `Inspector` is) would need no beat.
+      - **The frame time is gone from the panel** ("Frame time", "Drawing it"): the host draws, and the window has no
+        hook in the frame on 0.2. vexelray-gui's probe has the frames; reading them back for the panel would be a
+        framework feature.
+      - **The square picture is gone**: 0.1 sized the picture to the largest square the body allows through
+        `gui.onResize`, which a `@View` may not use on 0.2 (it is `Seams`'). The pane fills the room, and a flat
+        picture's cells are no longer square.
+      - **Shared pieces**: `Look` is sim-core-gui's `DemoLook`. Whatever of `Controls`, `ControlPanel`, `Dock`,
+        `Sidebar`, `Readout` and `Metrics` turns out to be the same as the rigid demo's `Controls`, `Panel` and
+        `Readings` goes to sim-core-gui.
+      - **The physics is a component, not a `@Source`, and the clock is not Kronometer's**, as in the rigid demo; its
+        TODO says why.
 
 - [ ] **The 3D flat picture costs the world its pace.** Drawn flat, a 3D scenario reads the whole `n³` grid back
       after every world step to integrate or slice it on the host: at 40³ that took the default dam break from 100%

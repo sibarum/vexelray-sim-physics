@@ -49,46 +49,47 @@ latest commits, before trusting what this repo's TODO says the pattern is. The T
 
 ## The demo: who runs what, and on which thread
 
-The demo is a framework application with **generated wiring**: `FluidDemoWiring` is written by
-vexelray-framework's processor from `@VexelApp` on `FluidDemo`, the `@Provides` methods of `Recipes`, and the
-`@Component` `Physics`. Nothing is wired by hand, and the processor checks the threading rules at compile time.
+The demo is a framework application on 0.2 (ported 2026-11-17, after the rigid demo) with **generated wiring**:
+`FluidDemoWiring` is written by vexelray-framework's processor from `@VexelApp` on `FluidDemo`, the `@View` `Screen`
+and the `@Component` `Physics`. Nothing is wired by hand, no application code runs on the main thread, and the
+processor checks the threading rules at compile time.
 
 ```
- main thread (the frame)                         lane "physics" (its own platform thread)
- ───────────────────────                         ────────────────────────────────────────
- Session  @MainThread, @BeforeFrame              Physics  @Component, lent the ComputeQueue
-   reads Controls, tells the clock and physics     FlatRun  2D: own device, readbacks here
-   draws the newest finished step                  BoxRun   3D: on the app's device, compute queue
- Ui       the tree, the two views, the keys                 ───────────────────
-                                                    runs steps while the world's clock says one is due
-           ── Start · Tune · Look · Step ──▶       (Messages: records of values, over the bus)
-           ◀── FlatPictures · ShownRing · PhysicsNews (the only shared objects) ──
-                         Dilated world clock (timeline; both read it)
+ GUI thread (the window)                          lane "physics" (its own platform thread)
+ ───────────────────────                          ────────────────────────────────────────
+ Screen  @View: the tree, the keys, Controls       Physics  @Component, lent the ComputeQueue and Feeds
+   a Timer beat: panels read back, physics told      FlatRun  2D: on the app's device, readbacks here
+   @Draw: the flat picture's fade and scales         BoxRun   3D: on the app's device, compute queue
+ the host draws two techniques from feeds:                    ───────────────────
+   SurfaceTechnique (3D), FieldTechnique (flat)     runs steps on its own 60 Hz grid, paced by a Timer
+
+           ── Start · Tune · Look · Clock · Step · Showing ──▶   (Messages: records of values)
+           ◀── Shown (a new feed) · Report (readings) ──
+                 device-written feeds: steps copied in on the lent queue, landed by the host
 ```
 
-- **The world's clock** is Kronometer's `Dilated`: a fixed 60 Hz grid inside the playback `Tempo`, whose time is
-  counted by the steps that *finish*. When steps cost more than the grid allows, steps owed past `MOST_BEHIND` are
-  forgiven and the world slows; the frame rate does not. Its `onDue` publishes `Next` to the lane, on the timeline.
+- **The world's clock is the physics lane's own**: a fixed 60 Hz grid at the playback speed, a step due once the wall
+  has passed its place on it, steps owed past `MOST_BEHIND` forgiven so the world slows and the frame rate does not.
+  The framework's `Timer` wakes the lane when the next step is due. 0.1 shared Kronometer's `Dilated` between the frame
+  and the lane; 0.2 shares nothing, and gives an application no `KronoGui`.
 - **A world step is not the fluid's step.** It is a sixtieth of a simulated second, taken in as many of the fluid's
   own steps as its sound speed asks for (`Physics.substeps`: 125 for the 2D dam break, 58 for the 3D one at 40³), the
-  step rounded down so a whole number fill it. Playback speed rescales the tempo, so it changes how often a world
-  step is due, never the step.
-- **Four objects are shared, and only four**: the clock, `FlatPictures` (the two newest host pictures, so the frame
-  can blend them by `world.phase`), the `ShownRing` (the 3D surface, on the device), and `PhysicsNews` (the readout's
-  lines and the panel's figures, newest only; also the loop's `WakeSource`, so a step finished while paused is drawn).
-  Everything else crosses as a message, and a message must be **deeply immutable**: the processor refuses a record
-  holding a `Map` or a `List` (rule T2.4), which is why `Scenario.Tuning` is a record of doubles and a bitmask.
-- **The 3D surface never comes to the host.** `BoxRun` keeps each step's grid mass in a ring slot with a copy kernel
-  that signals a timeline (`KeptSlots`), and `FluidView3` draws the slot waiting on that timeline inside the GPU.
-  The step reached the value before it was published, so the wait is already met. A new simulation is a new
-  *generation* of the ring, and the old one is freed only once the frame has moved past its slots
-  (`ShownRing.retired`); a frame that stops showing the surface `release`s it.
+  step rounded down so a whole number fill it. Playback speed changes how often a world step is due, never the step.
+- **Nothing is shared.** Everything crosses as a message, and a message must be **deeply immutable**: the processor
+  refuses a record holding a `Map` or a `List` (rule T2.4), which is why `Scenario.Tuning` is a record of doubles and
+  a bitmask and the readout's lines travel as `Messages.Lines`. The one handle that crosses is a `Feed`.
+- **Pictures are kept in device-written feeds** (vexelray-gui's `Feeds.buffers`, through sim-core-gui's
+  `FeedKeeper`). The 3D surface never comes to the host: `BoxRun` copies each step's grid mass into a slot on the GPU,
+  and `SurfaceTechnique` marches it. A flat picture is read back and made on the lane, then written into a feed of its
+  own and coloured by `FieldTechnique`. Either way a slot is handed over at submission and landed by the host once the
+  GPU has reached it, and the frame that draws it waits for it inside the GPU. A new simulation brings a new feed
+  (`Shown`); once the window draws it (`Showing`), the older ones are closed.
 - **Readbacks happen on the lane**, where waiting costs the world and not the window: the 2D picture and its
   diagnostics every world step, the 3D readings every sixth while the surface shows (every step while the flat
   picture does, which is why that view slows the world).
-- **Close order matters.** Parts are closed in reverse order of construction. `Ui` is built before the window, so
-  it must hold nothing made on the device; its views make their pipelines lazily and `Session`, built after the
-  device, closes them. `Physics` closes slots before the simulation they sit beside, and the lent context last.
+- **The panel runs on a beat.** It asks the controls what applies and shows the last report; the controls change under
+  its editors, keys and buttons. A `Beat` every 50 ms brings it up to date and tells the physics lane whatever changed,
+  as the 0.1 demo did every frame.
 
 ## Two scales of fluid
 

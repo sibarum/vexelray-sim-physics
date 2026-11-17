@@ -4,6 +4,7 @@ import dev.supirvast.vastir.tools.GpuContext;
 import dev.vexelray.gui.core.Feed;
 import dev.vexelray.gui.core.Feeds;
 import dev.vexelray.gui.core.app.ComputeQueue;
+import dev.vexelray.sim.core.gui.FeedKeeper;
 import dev.vexelray.sim.rigid.box.BoxStep;
 import dev.vexelray.sim.rigid.sphere.SphereStep;
 
@@ -174,8 +175,9 @@ public final class RigidRunner implements AutoCloseable {
         FeedKeeper madeKeeper;
         try {
             start.accept(made);
-            feed = feeds.buffers(SLOTS, FeedKeeper.bytes(made), writer);
-            madeKeeper = backend == Backend.QUEUE ? FeedKeeper.beside(made, feed) : FeedKeeper.on(render, made, feed);
+            feed = feeds.buffers(SLOTS, FeedKeeper.bytes(made.shownWords()), writer);
+            madeKeeper = backend == Backend.QUEUE ? FeedKeeper.beside(made.accelerator(), made.shown(), feed)
+                    : FeedKeeper.on(render, made.shownWords(), feed);
         } catch (RuntimeException | Error e) {
             if (feed != null) {
                 feed.close();
@@ -226,7 +228,9 @@ public final class RigidRunner implements AutoCloseable {
 
     /** The running simulation's last step into its feed: written here, submitted where the picture's queue takes it. */
     private boolean keep(long[] handed) {
-        keeper.take(sim);
+        if (keeper.throughHost()) {
+            keeper.take(sim.readShown());
+        }
         boolean[] kept = new boolean[1];
         pictureQueue.run(() -> {
             handed[0] = System.nanoTime();
