@@ -5,6 +5,8 @@ import dev.supirvast.vastir.tools.Completion;
 import dev.supirvast.vastir.tools.GpuContext;
 import dev.supirvast.vastir.tools.PassRunner;
 import dev.supirvast.vastir.tools.ResidentBuffer;
+import dev.vexelray.sim.core.coupling.Load;
+import dev.vexelray.sim.core.coupling.Solid;
 import dev.vexelray.sim.rigid.box.BoxDiagnostics;
 import dev.vexelray.sim.rigid.box.BoxStep;
 import dev.vexelray.sim.rigid.box.BoxStepper;
@@ -29,6 +31,12 @@ public final class BoxSimulation implements RigidSimulation {
     private final PassRunner runner;
     private final BoxStepper stepper;
     private BoxStepper.Report last = new BoxStepper.Report(0, 0, 0, 0, 0);
+    /** What {@link #start} was given that the state does not hold: each body's half-extents, shape and inverse mass. */
+    private float[][] half;
+    private float[] shape;
+    private float[] inverseMass;
+    /** The force and torque from outside on each body ({@link Boxes#EXTERNAL}), as last written. */
+    private float[][] external;
 
     /** {@code step} on {@code context}, or on a device of its own if that is null. */
     public BoxSimulation(GpuContext context, BoxStep step) {
@@ -78,6 +86,10 @@ public final class BoxSimulation implements RigidSimulation {
                       float[][] half, float[] shape, float[] im, int[] params) {
         runner.clear();
         step.constants().forEach(runner::write);
+        this.half = new float[][] {half[0].clone(), half[1].clone(), half[2].clone()};
+        this.shape = shape.clone();
+        this.inverseMass = im.clone();
+        this.external = new float[Boxes.EXTERNAL.length][step.boxes];
         float[][] momentum = new float[3][step.boxes];
         for (int s = 0; s < step.boxes; s++) {
             if (im[s] <= 0) {
@@ -105,6 +117,32 @@ public final class BoxSimulation implements RigidSimulation {
         runner.write("shape", shape);
         runner.write("params", params);
         runner.write("shown", Boxes.shownAtStart(x, y, z, q, half, shape));
+    }
+
+    /**
+     * A force and torque from outside on {@code body}, from the next step on, until it is told again: what a fluid did
+     * to it, as the boundary contract has it (sim-core's {@link Load}). Gravity stays the parameters'.
+     */
+    public void load(int body, Load load) {
+        double[] values = {load.fx(), load.fy(), load.fz(), load.tx(), load.ty(), load.tz()};
+        for (int k = 0; k < values.length; k++) {
+            external[k][body] = (float) values[k];
+            runner.write(Boxes.EXTERNAL[k], external[k]);
+        }
+    }
+
+    /**
+     * {@code body} as a fluid sees it (sim-core's {@link Solid}): where it is, how it is turned, its half-extents, and how
+     * it moves, its angular velocity worked out from the angular momentum it keeps. Reads the state back, which waits.
+     */
+    public Solid solid(int body) {
+        float[][] now = state();
+        double[] q = {now[9][body], now[10][body], now[11][body], now[12][body]};
+        double[] moment = Boxes.inertia(shape[body], 1 / inverseMass[body], half[0][body], half[1][body],
+                half[2][body]);
+        double[] omega = BoxDiagnostics.spin(new double[] {now[6][body], now[7][body], now[8][body]}, q, moment);
+        return new Solid(now[0][body], now[1][body], now[2][body], q[0], q[1], q[2], q[3], half[0][body],
+                half[1][body], half[2][body], now[3][body], now[4][body], now[5][body], omega[0], omega[1], omega[2]);
     }
 
     /** New parameters ({@link Boxes#params}), from the next step on. */

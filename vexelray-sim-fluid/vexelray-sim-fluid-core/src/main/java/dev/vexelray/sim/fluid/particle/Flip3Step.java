@@ -51,6 +51,15 @@ public final class Flip3Step implements Buffered {
      * kind water.
      */
     public Flip3Step(int nx, int ny, int nz, int particles, boolean tension, boolean plastic) {
+        this(nx, ny, nz, particles, tension, plastic, false);
+    }
+
+    /**
+     * As above, and with {@code solid}, a solid in the fluid ({@link Flip3#gridWithSolid}): its {@code solid} buffer,
+     * {@link Flip3#SOLID_WORDS} words, and the impulse the fluid gives it at each node, {@code gix, giy, giz}, which
+     * accumulate until they are set to zero. All start undefined, so the caller writes them first.
+     */
+    public Flip3Step(int nx, int ny, int nz, int particles, boolean tension, boolean plastic, boolean solid) {
         if (particles < 1) {
             throw new IllegalArgumentException("a step needs particles, got " + particles);
         }
@@ -106,9 +115,25 @@ public final class Flip3Step implements Buffered {
             List<String> grid = new ArrayList<>(List.of(Flip3.GRID_NAMES));
             grid.addAll(List.of(Tension3.STRESS_NAMES));
             grid.add(from);
-            passes.add(new Pass("grid", Flip3.gridWithTension(nx, ny, nz), Flip3.TENSION_GRID_BUFFERS, grid, nodes));
+            if (solid) {
+                grid.addAll(List.of(Flip3.SOLID_NAMES));
+                passes.add(new Pass("grid", Flip3.gridWithSolid(nx, ny, nz, true), Flip3.TENSION_SOLID_GRID_BUFFERS,
+                        grid, nodes));
+            } else {
+                passes.add(new Pass("grid", Flip3.gridWithTension(nx, ny, nz), Flip3.TENSION_GRID_BUFFERS, grid,
+                        nodes));
+            }
+        } else if (solid) {
+            passes.add(new Pass("grid", Flip3.gridWithSolid(nx, ny, nz, false), Flip3.SOLID_GRID_BUFFERS,
+                    List.of(Flip3.SOLID_GRID_NAMES), nodes));
         } else {
             passes.add(new Pass("grid", Flip3.grid(nx, ny, nz), Flip3.GRID_BUFFERS, List.of(Flip3.GRID_NAMES), nodes));
+        }
+        if (solid) {
+            buffers.put("solid", new BufferSpec("solid", Body.F32, Flip3.SOLID_WORDS));
+            for (String field : List.of("gix", "giy", "giz")) {
+                buffers.put(field, new BufferSpec(field, Body.F32, nodes));
+            }
         }
         passes.add(plastic
                 ? new Pass("advect", Flip3.plasticAdvect(nx, ny, nz), Flip3.PLASTIC_ADVECT_BUFFERS,

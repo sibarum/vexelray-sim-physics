@@ -93,6 +93,9 @@ public final class BoxStep implements Buffered {
         for (String field : Boxes.BOX) {
             buffers.put(field, new BufferSpec(field, Body.F32, boxes));
         }
+        for (String field : Boxes.EXTERNAL) {
+            buffers.put(field, new BufferSpec(field, Body.F32, boxes));
+        }
         int[] identity = new int[boxes];
         java.util.Arrays.fill(identity, Float.floatToRawIntBits(1));
         constants.put("qw", identity);

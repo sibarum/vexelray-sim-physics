@@ -5,6 +5,8 @@ import dev.supirvast.vastir.tools.Accelerator;
 import dev.supirvast.vastir.tools.GpuContext;
 import dev.supirvast.vastir.tools.PassRunner;
 import dev.vexelray.gui.core.Feed;
+import dev.vexelray.sim.core.coupling.Load;
+import dev.vexelray.sim.core.coupling.Solid;
 import dev.vexelray.sim.core.gui.FeedKeeper;
 import dev.vexelray.sim.fluid.particle.Flip3;
 import dev.vexelray.sim.fluid.particle.Flip3Step;
@@ -128,9 +130,22 @@ public final class ParticleSimulation3 implements AutoCloseable {
         return prepare(new Accelerator(), nx, ny, nz, particles, tension, plastic);
     }
 
+    /**
+     * As above, with a solid in the fluid ({@link Flip3#gridWithSolid}), which the coupling moves ({@link #solid}) and
+     * which the fluid tells what it did ({@link #load}). Water, with no surface tension and no plastic.
+     */
+    public static Prepared prepareWithSolid(GpuContext context, int nx, int ny, int nz, int particles) {
+        return prepare(Accelerator.on(context), nx, ny, nz, particles, false, false, true);
+    }
+
     private static Prepared prepare(Accelerator accelerator, int nx, int ny, int nz, int particles, boolean tension,
                                     boolean plastic) {
-        Flip3Step step = new Flip3Step(nx, ny, nz, particles, tension, plastic);
+        return prepare(accelerator, nx, ny, nz, particles, tension, plastic, false);
+    }
+
+    private static Prepared prepare(Accelerator accelerator, int nx, int ny, int nz, int particles, boolean tension,
+                                    boolean plastic, boolean solid) {
+        Flip3Step step = new Flip3Step(nx, ny, nz, particles, tension, plastic, solid);
         PassRunner runner = PassRunner.gpu(accelerator, step, Scatter.WORKGROUP, Scatter.SUBGROUP);
         List<Pass> lod = new ArrayList<>(step.lodTarget());
         lod.addAll(step.lod());
@@ -406,6 +421,45 @@ public final class ParticleSimulation3 implements AutoCloseable {
     public void close() {
         runner.close();
         accelerator.close();
+    }
+
+    /**
+     * Where the solid is and how it moves, from the next step on, until it is told again (the boundary contract,
+     * sim-core's {@link Solid}). The fluid holds it there for the steps it runs, moving at the velocity it gives.
+     *
+     * @param cell the node spacing, in metres
+     * @throws IllegalStateException if the simulation was made without a solid ({@link #prepareWithSolid})
+     */
+    public void solid(Solid solid, double cell) {
+        requireSolid();
+        runner.write("solid", Flip3.solid(solid, cell));
+    }
+
+    /**
+     * What the fluid did to {@code solid} over the steps since the last call, which ran {@code seconds}: the force and
+     * the torque about its centre (sim-core's {@link Load}), from the impulse each node gave it. Reads the impulses back,
+     * which waits for the steps, and sets them to zero for the next interval.
+     *
+     * @param cell    the node spacing, in metres
+     * @param density the water's density at rest, in kilograms a cubic metre
+     * @param rho0    its rest density in the simulation's own units, as its parameters have it
+     */
+    public Load load(Solid solid, double cell, double density, double rho0, double seconds) {
+        requireSolid();
+        float[] gix = read("gix");
+        float[] giy = read("giy");
+        float[] giz = read("giz");
+        float[] zero = new float[gix.length];
+        write("gix", zero);
+        write("giy", zero);
+        write("giz", zero);
+        return Flip3.solidLoad(gix, giy, giz, step.nx, step.ny, solid, cell, density, rho0, seconds);
+    }
+
+    private void requireSolid() {
+        if (!step.buffers().containsKey("solid")) {
+            throw new IllegalStateException("this simulation was made without a solid; make it with prepareWithSolid");
+        }
     }
 
     private void write(String buffer, float[] values) {

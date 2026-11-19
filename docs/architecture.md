@@ -33,3 +33,32 @@ Two things follow:
 - **The contract between the two belongs in `vexelray-sim-core`**: what a solid is to the fluid (where its surface
   is, and how fast it moves), and what the fluid gives back (the force and torque on it). Neither side should have
   to import the other to meet it.
+
+## The boundary contract, as built
+
+Built 2026-11-18, with the floating box as its first test. It is two records in `vexelray-sim-core`
+(`dev.vexelray.sim.core.coupling`), in metres, seconds and radians, in the world's frame, `y` up:
+
+- **`Solid`**: a solid as the fluid sees it, at one instant. An oriented box: its centre, a unit quaternion taking
+  its own frame to the world's, its half extents, its centre's velocity and its angular velocity. It says what is
+  inside it and how fast its material moves at a point.
+- **`Load`**: what the fluid did to it over an interval. The force, and the torque about its centre, each the
+  impulse the fluid gave over the interval's length. Gravity on the body is the body's, and is not in it.
+
+A coupled interval runs one way round. The body says where it is (`BoxSimulation.solid`). The fluid runs the interval
+with the solid held there, moving at that velocity (`ParticleSimulation3.solid`), and says what it did
+(`ParticleSimulation3.load`). Then the body runs the interval with that load on it (`BoxSimulation.load`). Neither
+simulation imports the other; each meets the contract, and whatever couples them passes one to the other.
+
+- **The fluid's side** is a grid pass (`Flip3.gridWithSolid`): every node the box covers takes the velocity of the
+  solid's material there, so the fluid cannot enter it and is carried by it, and a wet node adds the momentum it
+  gives up to `gix, giy, giz`. Their sum over the interval, over its length, is the force; the sum of each node's
+  offset crossed with its impulse, the torque (`Flip3.solidLoad`). Pressure reaches the solid through the momentum
+  the scatter put on those nodes, so buoyancy needs nothing of its own.
+- **The bodies' side** is a force and torque from outside on each box (`Boxes.EXTERNAL`), applied as each substep
+  begins, beside gravity: `v += h F / m`, `L += h τ`.
+
+`FloatingBoxTest` (vexelray-sim-physics-gui, `-Pphysics`) couples a 40³ fluid and one box every millisecond: a box at
+half the water's density, let go on the surface, settles a quarter of a cell deeper than Archimedes says (the solid
+is the nodes inside it), with the water's lift 70.7 N against its weight of 70.6 N. The root `docs/TODO.md` has what
+is left.

@@ -5,7 +5,7 @@
 
 | Folder | What it is |
 | --- | --- |
-| `vexelray-sim-core` | What the simulations share: `AppCompute` (the lent compute queue), `FeedKeeper` (finished steps into a device-written feed), `OrbitControl`, `Orbit`, `Dial`, `DemoLook`. Infrastructure, never technique. Code the fluid and the rigid bodies both need goes here, not in both |
+| `vexelray-sim-core` | What the simulations share: the boundary contract (`Solid`, `Load`: what a body is to the fluid, and what the fluid does to it), `AppCompute` (the lent compute queue), `FeedKeeper` (finished steps into a device-written feed), `OrbitControl`, `Orbit`, `Dial`, `DemoLook`. Infrastructure, never technique. Code the fluid and the rigid bodies both need goes here, not in both |
 | `vexelray-sim-fluid` | The fluid solver and its experiments, and the Fluid Sim demo |
 | `vexelray-sim-rigid` | The rigid-body solver and its experiments, and the Rigid Sim demo. The demo whose pattern the fluid's follows: its `docs/physics-timing.md` is the 0.1 plan for how physics is run and shown, and its 0.2 port (2026-11-17) is what the fluid's followed |
 | `vexelray-sim-physics-core`, `-gui` | The two coupled both ways, and the front door. [docs/](docs) at the root is the coupling's |
@@ -35,7 +35,8 @@ modifiable:
 - `mvn install` runs the tests that take seconds. `-Pphysics` adds the ones that run seconds of simulated time: about
   eight minutes for the fluid's. `-Dflip.sweep=true` runs the fluid's sweeps and benchmarks, `-Drigid.sweep=true` the
   rigid solvers'. The 2D `ParticleSimulation` has `ParticleSimulationTest` (on an application's device
-  against one of its own); the 3D one has `PreparedSimulationTest` and `SharedGridMarchTest`.
+  against one of its own); the 3D one has `PreparedSimulationTest` and `SharedGridMarchTest`. The coupling's first
+  test is `FloatingBoxTest` in vexelray-sim-physics-gui (`-Pphysics`, about 25 s on the GPU).
 - **Other sessions may be working in the siblings at the same time**, and reinstalling their jars mid-build. A burst of
   `NoClassDefFoundError: Could not initialize class ...Accelerator` across GPU tests that did not change is that, not a
   regression: compare `git log` in the sibling and the jar's time in `~/.m2` with when the run started, and run again

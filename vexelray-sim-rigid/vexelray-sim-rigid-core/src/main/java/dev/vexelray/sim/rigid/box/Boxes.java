@@ -269,22 +269,41 @@ public final class Boxes {
 
     // --- moving the boxes ----------------------------------------------------------------------------------
 
-    static final String[] VELOCITIES_NAMES = {"u", "v", "w", "im", "params"};
+    /**
+     * A force and a torque on each box from outside the bodies, such as a fluid's (the boundary contract, sim-core's
+     * {@code Load}): newtons along x, y, z, and newton-metres about the box's centre, in the world's frame. They stay
+     * until they are written again, and start at zero.
+     */
+    public static final String[] EXTERNAL = {"fx", "fy", "fz", "tx", "ty", "tz"};
+
+    static final String[] VELOCITIES_NAMES = {"u", "v", "w", "im", "params", "lx", "ly", "lz", "fx", "fy", "fz", "tx",
+            "ty", "tz"};
     static final List<Buffer> VELOCITIES_BUFFERS = bind(VELOCITIES_NAMES);
 
-    /** One invocation per box: gravity into its velocity, as a substep begins. */
+    /**
+     * One invocation per box, as a substep begins: gravity into its velocity, and the force from outside
+     * ({@link #EXTERNAL}) over its mass; the torque from outside into its angular momentum.
+     */
     public static Function velocities() {
         List<Buffer> bs = VELOCITIES_BUFFERS;
         Buffer params = bs.get(4);
+        Buffer[] momentum = {bs.get(5), bs.get(6), bs.get(7)};
+        Buffer[] force = {bs.get(8), bs.get(9), bs.get(10)};
+        Buffer[] torque = {bs.get(11), bs.get(12), bs.get(13)};
         int[] gravity = {GX, GY, GZ};
         Body b = new Body();
         LocalVar s = b.let("s", new Expr.InvocationId());
-        b.when(lt(v(s), new Expr.InvocationCount()), t -> t.when(gt(load(bs.get(3), v(s)), f(0)), free -> {
-            LocalVar h = free.let("h", load(params, i(H)));
-            for (int a = 0; a < 3; a++) {
-                free.store(bs.get(a), v(s), add(load(bs.get(a), v(s)), mul(v(h), load(params, i(gravity[a])))));
-            }
-        }));
+        b.when(lt(v(s), new Expr.InvocationCount()), t -> {
+            LocalVar inverseMass = t.let("im", load(bs.get(3), v(s)));
+            t.when(gt(v(inverseMass), f(0)), free -> {
+                LocalVar h = free.let("h", load(params, i(H)));
+                for (int a = 0; a < 3; a++) {
+                    Expr pull = add(load(params, i(gravity[a])), mul(load(force[a], v(s)), v(inverseMass)));
+                    free.store(bs.get(a), v(s), add(load(bs.get(a), v(s)), mul(v(h), pull)));
+                    free.store(momentum[a], v(s), add(load(momentum[a], v(s)), mul(v(h), load(torque[a], v(s)))));
+                }
+            });
+        });
         return function("boxesVelocities", b);
     }
 

@@ -7,6 +7,8 @@ import dev.supirvast.vastir.core.Expr;
 import dev.supirvast.vastir.core.Function;
 import dev.supirvast.vastir.core.LocalVar;
 import dev.supirvast.vastir.type.Type;
+import dev.vexelray.sim.core.coupling.Load;
+import dev.vexelray.sim.core.coupling.Solid;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -14,6 +16,7 @@ import java.util.List;
 import static dev.supirvast.vastir.build.Body.F32;
 import static dev.supirvast.vastir.build.Body.abs;
 import static dev.supirvast.vastir.build.Body.add;
+import static dev.supirvast.vastir.build.Body.and;
 import static dev.supirvast.vastir.build.Body.clamp;
 import static dev.supirvast.vastir.build.Body.div;
 import static dev.supirvast.vastir.build.Body.eq;
@@ -26,6 +29,7 @@ import static dev.supirvast.vastir.build.Body.max;
 import static dev.supirvast.vastir.build.Body.min;
 import static dev.supirvast.vastir.build.Body.mod;
 import static dev.supirvast.vastir.build.Body.mul;
+import static dev.supirvast.vastir.build.Body.neg;
 import static dev.supirvast.vastir.build.Body.not;
 import static dev.supirvast.vastir.build.Body.sub;
 import static dev.supirvast.vastir.build.Body.toFloat;
@@ -264,9 +268,25 @@ public final class Flip3 {
         return grid(nx, ny, nz, true);
     }
 
+    /**
+     * {@link #grid}, or {@link #gridWithTension}, with a {@link Solid} in the fluid: every node the solid's box covers takes
+     * the velocity of the solid's material there, so the fluid cannot enter it and is carried by it, and a wet node adds
+     * the momentum it gives up to {@code gix, giy, giz}, {@code m·(v − v_solid)}: the impulse the fluid gave the solid
+     * there. Those accumulate over steps until whoever reads them sets them to zero ({@link #solidLoad}). The solid is
+     * {@link #SOLID_WORDS} words in node units ({@link #solid}); one with no extent covers nothing.
+     */
+    public static Function gridWithSolid(int nx, int ny, int nz, boolean tension) {
+        return grid(nx, ny, nz, tension, true);
+    }
+
     private static Function grid(int nx, int ny, int nz, boolean tension) {
+        return grid(nx, ny, nz, tension, false);
+    }
+
+    private static Function grid(int nx, int ny, int nz, boolean tension, boolean solid) {
         Body b = new Body();
-        List<Buffer> bs = tension ? TENSION_GRID_BUFFERS : GRID_BUFFERS;
+        List<Buffer> bs = solid ? (tension ? TENSION_SOLID_GRID_BUFFERS : SOLID_GRID_BUFFERS)
+                : tension ? TENSION_GRID_BUFFERS : GRID_BUFFERS;
         Buffer m = bs.get(0);
         Buffer[] momentum = {bs.get(1), bs.get(2), bs.get(3)};
         Buffer params = bs.get(4);
@@ -299,6 +319,11 @@ public final class Flip3 {
                     }
                 }
             });
+            if (solid) {
+                int first = tension ? TENSION_GRID_NAMES.length : GRID_NAMES.length;
+                solidNode(t, bs.get(first), new Buffer[] {bs.get(first + 1), bs.get(first + 2), bs.get(first + 3)},
+                        node, at, mass, vel);
+            }
             for (int a = 0; a < 3; a++) {
                 int axis = a;
                 t.when(not(gt(v(at[axis]), i(WALL_NODE))), wall -> wall.set(vel[axis], max(v(vel[axis]), f(0))));
@@ -308,6 +333,130 @@ public final class Flip3 {
             }
         });
         return function(tension ? "flip3GridWithTension" : "flip3Grid", b);
+    }
+
+    // --- a solid ------------------------------------------------------------------------------------------
+
+    /** The words a {@link Solid} takes in the {@code solid} buffer: centre, orientation, half extents, velocity, spin. */
+    public static final int SOLID_WORDS = 16;
+    /** The buffers the grid adds with a solid: the solid, then the impulse it has taken at each node, by axis. */
+    public static final String[] SOLID_NAMES = {"solid", "gix", "giy", "giz"};
+
+    static final String[] SOLID_GRID_NAMES = names(GRID_NAMES, SOLID_NAMES);
+    static final String[] TENSION_SOLID_GRID_NAMES = names(TENSION_GRID_NAMES, SOLID_NAMES);
+    public static final List<Buffer> SOLID_GRID_BUFFERS = bind(SOLID_GRID_NAMES);
+    public static final List<Buffer> TENSION_SOLID_GRID_BUFFERS = bind(TENSION_SOLID_GRID_NAMES);
+
+    /**
+     * The node at {@code at}, if the solid covers it: its momentum given up to the solid, if it has mass, and its
+     * velocity the solid's. The node's offset from the centre is turned into the box's own frame by the conjugate of its
+     * orientation, {@code r + 2a × (a × r + w r)} with {@code a = −q}, and it is inside where each axis is within the
+     * half extent.
+     */
+    private static void solidNode(Body t, Buffer solid, Buffer[] impulse, LocalVar node, LocalVar[] at, LocalVar mass,
+                                  LocalVar[] vel) {
+        LocalVar[] r = new LocalVar[3];
+        for (int a = 0; a < 3; a++) {
+            r[a] = t.let("sr", sub(toFloat(v(at[a])), load(solid, i(a))));
+        }
+        LocalVar[] q = new LocalVar[3];
+        for (int a = 0; a < 3; a++) {
+            q[a] = t.let("sq", neg(load(solid, i(3 + a))));
+        }
+        LocalVar qw = t.let("sqw", load(solid, i(6)));
+        LocalVar[] c = {
+            t.let("sc", add(sub(mul(v(q[1]), v(r[2])), mul(v(q[2]), v(r[1]))), mul(v(qw), v(r[0])))),
+            t.let("sc", add(sub(mul(v(q[2]), v(r[0])), mul(v(q[0]), v(r[2]))), mul(v(qw), v(r[1])))),
+            t.let("sc", add(sub(mul(v(q[0]), v(r[1])), mul(v(q[1]), v(r[0]))), mul(v(qw), v(r[2]))))};
+        Expr[] local = {
+            add(v(r[0]), mul(f(2), sub(mul(v(q[1]), v(c[2])), mul(v(q[2]), v(c[1]))))),
+            add(v(r[1]), mul(f(2), sub(mul(v(q[2]), v(c[0])), mul(v(q[0]), v(c[2]))))),
+            add(v(r[2]), mul(f(2), sub(mul(v(q[0]), v(c[1])), mul(v(q[1]), v(c[0])))))};
+        Expr inside = null;
+        for (int a = 0; a < 3; a++) {
+            Expr within = lt(abs(local[a]), load(solid, i(7 + a)));
+            inside = inside == null ? within : and(inside, within);
+        }
+        t.when(inside, in -> {
+            // The material's velocity there: u + ω × r, in node units a second.
+            LocalVar[] omega = {in.let("so", load(solid, i(13))), in.let("so", load(solid, i(14))),
+                    in.let("so", load(solid, i(15)))};
+            LocalVar[] moving = {
+                in.let("sv", add(load(solid, i(10)), sub(mul(v(omega[1]), v(r[2])), mul(v(omega[2]), v(r[1]))))),
+                in.let("sv", add(load(solid, i(11)), sub(mul(v(omega[2]), v(r[0])), mul(v(omega[0]), v(r[2]))))),
+                in.let("sv", add(load(solid, i(12)), sub(mul(v(omega[0]), v(r[1])), mul(v(omega[1]), v(r[0])))))};
+            in.when(gt(v(mass), f(EMPTY)), wet -> {
+                for (int a = 0; a < 3; a++) {
+                    wet.store(impulse[a], v(node), add(load(impulse[a], v(node)),
+                            mul(v(mass), sub(v(vel[a]), v(moving[a])))));
+                }
+            });
+            for (int a = 0; a < 3; a++) {
+                in.set(vel[a], v(moving[a]));
+            }
+        });
+    }
+
+    /**
+     * {@code solid} as the {@code solid} buffer holds it: in node units, its centre at {@code x / cell} nodes along x
+     * and its velocity {@code u / cell} nodes a second; the orientation and the spin are the same in either. As 32-bit
+     * words.
+     *
+     * @param cell the node spacing, in metres
+     */
+    public static int[] solid(Solid solid, double cell) {
+        double[] values = {solid.x() / cell, solid.y() / cell, solid.z() / cell, solid.qx(), solid.qy(), solid.qz(),
+                solid.qw(), solid.hx() / cell, solid.hy() / cell, solid.hz() / cell, solid.u() / cell,
+                solid.v() / cell, solid.w() / cell, solid.ox(), solid.oy(), solid.oz()};
+        int[] words = new int[SOLID_WORDS];
+        for (int k = 0; k < SOLID_WORDS; k++) {
+            words[k] = Float.floatToRawIntBits((float) values[k]);
+        }
+        return words;
+    }
+
+    /**
+     * What the fluid did to {@code solid} over {@code seconds}, from the impulses its nodes gave it, {@code gix, giy, giz}
+     * per node as the grid accumulated them: their sum over the interval is the force, and the sum of each node's offset
+     * from the centre crossed with its impulse is the torque. Node units to the contract's: a node of rest fluid is
+     * {@code density · cell³} kilograms over the rest density {@code rho0}, and a node unit of velocity {@code cell}
+     * metres a second.
+     *
+     * @param density the fluid's density at rest, in kilograms a cubic metre
+     * @param rho0    its rest density in the simulation's own units, as {@link #params} takes it
+     */
+    public static Load solidLoad(float[] gix, float[] giy, float[] giz, int nx, int ny, Solid solid, double cell,
+                            double density, double rho0, double seconds) {
+        double cx = solid.x() / cell;
+        double cy = solid.y() / cell;
+        double cz = solid.z() / cell;
+        double fx = 0;
+        double fy = 0;
+        double fz = 0;
+        double tx = 0;
+        double ty = 0;
+        double tz = 0;
+        for (int node = 0; node < gix.length; node++) {
+            double ix = gix[node];
+            double iy = giy[node];
+            double iz = giz[node];
+            if (ix == 0 && iy == 0 && iz == 0) {
+                continue;
+            }
+            double rx = node % nx - cx;
+            double ry = (node / nx) % ny - cy;
+            double rz = node / (nx * ny) - cz;
+            fx += ix;
+            fy += iy;
+            fz += iz;
+            tx += ry * iz - rz * iy;
+            ty += rz * ix - rx * iz;
+            tz += rx * iy - ry * ix;
+        }
+        double mass = density * cell * cell * cell / rho0;
+        double force = mass * cell / seconds;
+        double torque = force * cell;
+        return new Load(fx * force, fy * force, fz * force, tx * torque, ty * torque, tz * torque);
     }
 
     // --- advect --------------------------------------------------------------------------------------------
