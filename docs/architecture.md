@@ -48,7 +48,10 @@ Built 2026-11-18, with the floating box as its first test. It is two records in 
 A coupled interval runs one way round. The body says where it is (`BoxSimulation.solid`). The fluid runs the interval
 with the solid held there, moving at that velocity (`ParticleSimulation3.solid`), and says what it did
 (`ParticleSimulation3.load`). Then the body runs the interval with that load on it (`BoxSimulation.load`). Neither
-simulation imports the other; each meets the contract, and whatever couples them passes one to the other.
+simulation imports the other; each meets the contract, and `Coupling` (vexelray-sim-physics-core) passes one to the
+other over two interfaces, `CoupledFluid` and `CoupledBodies`, which -gui's `CoupledWater` and `CoupledBoxes` meet
+with the two runners. An interval is a whole number of the fluid's steps, as near as that comes to the exchange asked
+for.
 
 - **The fluid's side** is a grid pass (`Flip3.gridWithSolid`): every node the box covers takes the velocity of the
   solid's material there, so the fluid cannot enter it and is carried by it, and a wet node adds the momentum it

@@ -13,9 +13,12 @@
       - **The load is summed on the host**: three `n³` impulse buffers read back every exchange, and set to zero.
         A reduction on the device, to six numbers, would make the exchange cheap enough for every step.
       - **One solid, a box.** The `solid` buffer holds one; a ship is several, and spheres need their own inside.
-      - **The coupling is in the test.** A `Coupling` in `vexelray-sim-physics-core` (or `-gui`, where the runners
-        are) that runs the exchange is the next step towards the demo; the explicit exchange every millisecond
-        held for a box half the water's density, and a lighter body may need it more often, or implicit.
+      - **The coupling holds one body.** `Coupling` (vexelray-sim-physics-core, 2026-11-18) runs the exchange over
+        `CoupledFluid` and `CoupledBodies`, met in -gui by `CoupledWater` and `CoupledBoxes`; it couples the one body
+        it is given, as the fluid holds one solid. Its exchange is explicit: every millisecond held for a box half the
+        water's density, and a lighter body may need it more often, or an implicit one.
+      - **Nothing runs the coupling on a lane or shows it.** The demo needs a component that runs a `Coupling` and
+        keeps both simulations' pictures in feeds, as each demo's `Physics` does for its own.
       - **Only the three-dimensional fluid takes a solid**; the two-dimensional `Flip` has none.
 - [ ] **Static SDF geometry both simulations meet**, such as an endless tunnel system: a tiled layout (3D Truchet
       tiles or a gyroid) carved with fractal detail (a Menger sponge, inversion fractals, layered noise).

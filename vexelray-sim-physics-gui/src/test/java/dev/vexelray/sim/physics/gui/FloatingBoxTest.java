@@ -5,6 +5,7 @@ import dev.vexelray.sim.core.coupling.Load;
 import dev.vexelray.sim.core.coupling.Solid;
 import dev.vexelray.sim.fluid.gui.ParticleSimulation3;
 import dev.vexelray.sim.fluid.particle.Flip3;
+import dev.vexelray.sim.physics.Coupling;
 import dev.vexelray.sim.rigid.box.BoxStep;
 import dev.vexelray.sim.rigid.box.Boxes;
 import dev.vexelray.sim.rigid.gui.BoxSimulation;
@@ -22,9 +23,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * rest, settles with half its height under, where the weight of the water it displaces is its own.
  *
  * <p>The fluid (vexelray-sim-fluid's three-dimensional MLS-MPM) and the box (vexelray-sim-rigid's) are coupled through
- * the boundary contract alone (sim-core's {@link Solid} and {@link Load}), every {@link #EXCHANGE} seconds: the box says
- * where it is and how it moves, the fluid runs the interval with the box held there and tells what it did to it, and the
- * box runs the interval with that load on it. Neither simulation knows the other.
+ * the boundary contract alone (sim-core's {@link Solid} and {@link Load}) by a {@link Coupling}, every
+ * {@link #EXCHANGE} seconds: the box says where it is and how it moves, the fluid runs the interval with the box held
+ * there and tells what it did to it, and the box runs the interval with that load on it. Neither simulation knows the
+ * other.
  *
  * <p>A GPU test, on a device of its own, and seconds of simulated time, so {@code -Pphysics}.
  */
@@ -80,9 +82,7 @@ class FloatingBoxTest {
         double sound = 5 * fall;
         double bulk = sound * sound;
         double dt = Flip3.stableStep(bulk, 1, 2.5 * fall, 0.3);
-        int substeps = Math.max(1, (int) Math.round(EXCHANGE / dt));
-        double interval = substeps * dt;
-        int[] fluidParams = Flip3.params(interval / substeps, 0, -gNodes, 0, bulk, 1);
+        int[] fluidParams = Flip3.params(dt, 0, -gNodes, 0, bulk, 1);
 
         double width = (N - 1) * CELL;
         double bodyMass = DENSITY * 8 * HX * HY * HZ;
@@ -95,15 +95,19 @@ class FloatingBoxTest {
                      N, at[0].length));
              BoxSimulation box = new BoxSimulation(context, new BoxStep(1, 1))) {
             water.load(at, new float[3][at[0].length], mass, fluidParams);
-            water.solid(Solid.resting(0, 0, 0, 0, 0, 0), CELL);            // nothing in the water while it settles
-            water.advance((int) Math.round(SETTLE_WATER / interval) * substeps);
-            water.load(Solid.resting(0, 0, 0, 0, 0, 0), CELL, WATER, 1, SETTLE_WATER);   // and nothing owed to it
+            CoupledWater fluid = new CoupledWater(water, dt, CELL, WATER, 1);
+            fluid.solid(Solid.resting(0, 0, 0, 0, 0, 0));                  // nothing in the water while it settles
+            fluid.advance((int) Math.round(SETTLE_WATER / dt));
+            fluid.load(Solid.resting(0, 0, 0, 0, 0, 0), SETTLE_WATER);       // and nothing owed to it
 
             box.start(new float[] {(float) centre}, new float[] {(float) (surface + HY)},
                     new float[] {(float) centre}, new float[1], new float[1], new float[1], new float[3][1],
                     new float[][] {{0}, {0}, {0}, {1}}, new float[][] {{(float) HX}, {(float) HY}, {(float) HZ}},
                     new float[] {Boxes.BOX_SHAPE}, new float[] {(float) (1 / bodyMass)},
-                    Boxes.params(interval, 0, -G, 0, width, width, width));
+                    Boxes.params(EXCHANGE, 0, -G, 0, width, width, width));
+            Coupling coupling = new Coupling(fluid,
+                    new CoupledBoxes(box, h -> Boxes.params(h, 0, -G, 0, width, width, width)), 0, EXCHANGE);
+            double interval = coupling.interval();
 
             int exchanges = (int) Math.round(FLOAT / interval);
             int measured = (int) Math.round(MEASURE / interval);
@@ -113,12 +117,9 @@ class FloatingBoxTest {
             double lowest = Double.POSITIVE_INFINITY;
             Solid solid = null;
             for (int k = 0; k < exchanges; k++) {
-                solid = box.solid(0);
-                water.solid(solid, CELL);
-                water.advance(substeps);
-                Load load = water.load(solid, CELL, WATER, 1, interval);
-                box.load(0, load);
-                box.stepAndWait();
+                coupling.advance(1);
+                solid = coupling.solid();
+                Load load = coupling.load();
                 if (k >= exchanges - measured) {
                     heightSum += solid.y();
                     liftSum += load.fy();
