@@ -35,8 +35,10 @@ public final class BoxSimulation implements RigidSimulation {
     private float[][] half;
     private float[] shape;
     private float[] inverseMass;
-    /** The force and torque from outside on each body ({@link Boxes#EXTERNAL}), as last written. */
-    private float[][] external;
+    /** The force and torque from outside on each body ({@link Boxes#EXTERNAL}), as last written, as words. */
+    private int[] external;
+    /** Whether a step has run since the start, so its report is there to read. */
+    private boolean reported;
 
     /** {@code step} on {@code context}, or on a device of its own if that is null. */
     public BoxSimulation(GpuContext context, BoxStep step) {
@@ -89,7 +91,8 @@ public final class BoxSimulation implements RigidSimulation {
         this.half = new float[][] {half[0].clone(), half[1].clone(), half[2].clone()};
         this.shape = shape.clone();
         this.inverseMass = im.clone();
-        this.external = new float[Boxes.EXTERNAL.length][step.boxes];
+        this.external = new int[step.boxes * Boxes.EXTERNAL_WORDS];
+        this.reported = false;
         float[][] momentum = new float[3][step.boxes];
         for (int s = 0; s < step.boxes; s++) {
             if (im[s] <= 0) {
@@ -126,17 +129,24 @@ public final class BoxSimulation implements RigidSimulation {
     public void load(int body, Load load) {
         double[] values = {load.fx(), load.fy(), load.fz(), load.tx(), load.ty(), load.tz()};
         for (int k = 0; k < values.length; k++) {
-            external[k][body] = (float) values[k];
-            runner.write(Boxes.EXTERNAL[k], external[k]);
+            external[body * Boxes.EXTERNAL_WORDS + k] = Float.floatToRawIntBits((float) values[k]);
+        }
+        // Mapped on a GPU: written where it is, seen by the next step's submission, with none of its own. On the CPU the
+        // buffer is a host array, and a write is the same thing.
+        if (runner.onDevice()) {
+            runner.resident(Boxes.EXTERNAL).poke(external);
+        } else {
+            runner.write(Boxes.EXTERNAL, external);
         }
     }
 
     /**
      * {@code body} as a fluid sees it (sim-core's {@link Solid}): where it is, how it is turned, its half-extents, and how
-     * it moves, its angular velocity worked out from the angular momentum it keeps. Reads the state back, which waits.
+     * it moves, its angular velocity worked out from the angular momentum it keeps. After a step, read where the step's
+     * last pass left it ({@link Boxes#report}), with no submission; before the first, read back.
      */
     public Solid solid(int body) {
-        float[][] now = state();
+        float[][] now = reported ? reported() : state();
         double[] q = {now[9][body], now[10][body], now[11][body], now[12][body]};
         double[] moment = Boxes.inertia(shape[body], 1 / inverseMass[body], half[0][body], half[1][body],
                 half[2][body]);
@@ -175,8 +185,22 @@ public final class BoxSimulation implements RigidSimulation {
             }
         });
         runner.finish();
+        reported = true;
         return new SphereSimulation.StepReport(SOLVED, submissions[0], System.nanoTime() - start,
                 done[0].gpuNanos().orElse(0));
+    }
+
+    /** The state as the last step's {@link Boxes#report} left it, read where it is, in {@link #state}'s shape. */
+    private float[][] reported() {
+        int[] words = runner.peek(Boxes.REPORTED);
+        int fields = Boxes.STATE.length;
+        float[][] out = new float[fields][step.boxes];
+        for (int s = 0; s < step.boxes; s++) {
+            for (int k = 0; k < fields; k++) {
+                out[k][s] = Float.intBitsToFloat(words[s * fields + k]);
+            }
+        }
+        return out;
     }
 
     /** What the last step took: the touching pairs, their points, and the rounds they were sorted into. */

@@ -142,7 +142,7 @@ final class SphereShader {
             ball.when(gt(turned(ball, hit, alpha, local), f(0)), pale -> pale.set(patch, f(PALE)));
             Picture.shade(ball, rgb, frame, hit, normal, v(patch));
         });
-        return Picture.finish(b, rgb);
+        return Picture.finish(b, frame, rgb);
     }
 
     /**

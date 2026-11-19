@@ -8,7 +8,7 @@
 | `vexelray-sim-core` | What the simulations share: the boundary contract (`Solid`, `Load`: what a body is to the fluid, and what the fluid does to it), `AppCompute` (the lent compute queue), `FeedKeeper` (finished steps into a device-written feed), `OrbitControl`, `Orbit`, `Dial`, `DemoLook`. Infrastructure, never technique. Code the fluid and the rigid bodies both need goes here, not in both |
 | `vexelray-sim-fluid` | The fluid solver and its experiments, and the Fluid Sim demo |
 | `vexelray-sim-rigid` | The rigid-body solver and its experiments, and the Rigid Sim demo. The demo whose pattern the fluid's follows: its `docs/physics-timing.md` is the 0.1 plan for how physics is run and shown, and its 0.2 port (2026-11-17) is what the fluid's followed |
-| `vexelray-sim-physics-core`, `-gui` | The two coupled both ways, and the front door. [docs/](docs) at the root is the coupling's |
+| `vexelray-sim-physics-core`, `-gui`, `-demo` | The two coupled both ways (`Coupling`), and the front door; `-demo` is a box in water, both drawn in one picture. [docs/](docs) at the root is the coupling's |
 
 **The fluid and the rigid bodies do not depend on each other**, and the coupling belongs to neither. Keep it so: a
 fluid module never takes a rigid one as a dependency, or the other way. What both must agree on goes in sim-core.
@@ -73,11 +73,14 @@ The processor turns these into compile errors, with good messages; knowing them 
 
 ## Running and driving the demos
 
-**Both demos are on 0.2** and in the default build (ported 2026-11-17). From the root, once installed:
+**All three demos are on 0.2** and in the default build: the fluid and the rigid bodies (ported 2026-11-17), and the
+coupled one, a box in water (2026-11-18; `await reading.time s`, `find reading.`, `R` lets it go again, `SPACE`, close
+with `click 1257,16`). From the root, once installed:
 
 ```bash
 mvn -o -pl vexelray-sim-rigid/vexelray-sim-rigid-demo exec:exec -Dautomation=0
 mvn -o -pl vexelray-sim-fluid/vexelray-sim-fluid-demo exec:exec -Dautomation=0
+mvn -o -pl vexelray-sim-physics-demo exec:exec -Dautomation=0
 ```
 
 On the rigid demo:

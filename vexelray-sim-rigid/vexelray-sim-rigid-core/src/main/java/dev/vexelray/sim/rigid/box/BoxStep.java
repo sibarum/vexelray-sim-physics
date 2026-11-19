@@ -65,6 +65,7 @@ public final class BoxStep implements Buffered {
     private final Pass velocities;
     private final Pass positions;
     private final Pass show;
+    private final Pass report;
     /** The walls' sweeps and the pairs' kernels, by kind and direction. */
     private final Map<String, Pass> walls = new HashMap<>();
     private final Map<String, Function> solve = new HashMap<>();
@@ -93,9 +94,8 @@ public final class BoxStep implements Buffered {
         for (String field : Boxes.BOX) {
             buffers.put(field, new BufferSpec(field, Body.F32, boxes));
         }
-        for (String field : Boxes.EXTERNAL) {
-            buffers.put(field, new BufferSpec(field, Body.F32, boxes));
-        }
+        buffers.put(Boxes.EXTERNAL, new BufferSpec(Boxes.EXTERNAL, Body.F32, boxes * Boxes.EXTERNAL_WORDS, true));
+        buffers.put(Boxes.REPORTED, new BufferSpec(Boxes.REPORTED, Body.F32, boxes * Boxes.STATE.length, true));
         int[] identity = new int[boxes];
         java.util.Arrays.fill(identity, Float.floatToRawIntBits(1));
         constants.put("qw", identity);
@@ -110,6 +110,7 @@ public final class BoxStep implements Buffered {
         positions = new Pass("positions", Boxes.positions(), Boxes.POSITIONS_BUFFERS, List.of(Boxes.POSITIONS_NAMES),
                 boxes);
         show = new Pass("show", Boxes.show(), Boxes.SHOW_BUFFERS, List.of(Boxes.SHOW_NAMES), boxes);
+        report = new Pass("report", Boxes.report(), Boxes.REPORT_BUFFERS, List.of(Boxes.REPORT_NAMES), boxes);
         for (Boxes.Sweep kind : Boxes.Sweep.values()) {
             for (boolean reverse : new boolean[] {false, true}) {
                 walls.put(key(kind, reverse), new Pass("walls " + kind, Boxes.walls(kind, reverse),
@@ -213,6 +214,7 @@ public final class BoxStep implements Buffered {
             }
         }
         passes.add(show);
+        passes.add(report);
         return List.copyOf(passes);
     }
 

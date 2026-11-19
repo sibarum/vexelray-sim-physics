@@ -87,12 +87,36 @@ public final class SurfaceTechnique implements RenderTechnique {
     private MemorySegment push;
 
     public SurfaceTechnique(Grid grid, Orbit orbit) {
+        this(grid, orbit, SdfScene.of(new Surface.Sphere(0, 0, 0, 1)).focalLength());
+    }
+
+    /**
+     * As above, through a lens of {@code focalLength}: the distance from the eye to the image plane, in the units of a
+     * picture half a unit high. Another technique in the same view that traces its own rays through a lens of its own
+     * must have this one's, or the two pictures will not line up.
+     */
+    public SurfaceTechnique(Grid grid, Orbit orbit, double focalLength) {
         this.grid = grid;
         this.orbit = orbit;
         int longest = Math.max(grid.nx(), Math.max(grid.ny(), grid.nz()));
-        this.scene = SdfScene.of(new Surface.Sphere(0, 0, 0, 1)).withAlbedo(WATER)
+        SdfScene base = SdfScene.of(new Surface.Sphere(0, 0, 0, 1)).withAlbedo(WATER)
                 .withMarch(MARCH.withSteps(stepsFor(longest)));
+        this.scene = new SdfScene(base.surface(), base.shading(), base.march(), base.albedo(), base.sky(), focalLength,
+                base.nearPlane());
         this.pushBytes = SdfComposer.pushBytes(scene);
+    }
+
+    /**
+     * The near plane of the depth this march writes, in its own units, where the box is two across: what another
+     * technique that is to occlude it per pixel writes its depth against (vexelray's {@code ClipDepth}).
+     */
+    public double depthNear() {
+        return scene.clipDepth().near();
+    }
+
+    /** The far plane of the depth this march writes; see {@link #depthNear}. */
+    public double depthFar() {
+        return scene.clipDepth().far();
     }
 
     /** The sky the march draws against: what a view of it is cleared to. */
@@ -108,11 +132,14 @@ public final class SurfaceTechnique implements RenderTechnique {
     @Override
     public void realize(TechniqueContext ctx) {
         VulkanDevice device = ((VulkanTechniqueContext) ctx).device();
+        GraphicsPipeline.Config config = new GraphicsPipeline.Config(0, List.of(), new long[] {ctx.bindingLayout()},
+                false, Vk.SHADER_STAGE_FRAGMENT_BIT, pushBytes, true);
+        // With a depth buffer, the march's own depth is tested and written, so it and another technique occlude each
+        // other per pixel; without one it composites by order alone.
         pipeline = new GraphicsPipeline(device, ctx.renderPass(), ctx.width(), ctx.height(),
                 FluidField.vertexSpirv(), "main",
                 FluidField.fragmentSpirv(scene, grid.nx(), grid.ny(), grid.nz(), grid.restMass(), ISO), "main",
-                new GraphicsPipeline.Config(0, List.of(), new long[] {ctx.bindingLayout()}, false,
-                        Vk.SHADER_STAGE_FRAGMENT_BIT, pushBytes, true));
+                ctx.hasDepth() ? config.withDepth(GraphicsPipeline.Config.Depth.TEST_AND_WRITE) : config);
         commands = new DrawCommands(device);
         arena = Arena.ofConfined();
         push = arena.allocate(pushBytes, Float.BYTES);

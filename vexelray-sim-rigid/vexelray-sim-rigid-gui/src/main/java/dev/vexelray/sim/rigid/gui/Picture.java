@@ -1,6 +1,7 @@
 package dev.vexelray.sim.rigid.gui;
 
 import dev.supirvast.vastir.build.Body;
+import dev.supirvast.vastir.core.Builtin;
 import dev.supirvast.vastir.core.CoreModule;
 import dev.supirvast.vastir.core.EntryPoint;
 import dev.supirvast.vastir.core.Expr;
@@ -12,8 +13,6 @@ import dev.supirvast.vastir.core.ShaderStage;
 import dev.supirvast.vastir.lower.CoreToSpirv;
 import dev.supirvast.vastir.type.Type;
 
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -51,7 +50,19 @@ final class Picture {
 
     /** The push-constant block, all f32, in this order. */
     private static final String[] MEMBERS = {"ex", "ey", "ez", "rx", "ry", "rz", "ux", "uy", "uz", "fx", "fy", "fz",
-            "aspect", "alpha", "count", "sx", "sy", "sz", "squash"};
+            "aspect", "alpha", "count", "sx", "sy", "sz", "squash", "depthA", "depthB", "depthUnit"};
+
+    /**
+     * Where the depth convention begins in the push block: {@code A} and {@code B} of a clip depth {@code A − B / z}
+     * (vexelray's {@code ClipDepth}, which another technique sharing the depth buffer writes too), and how many of that
+     * convention's units a metre is. All zero where nothing shares the picture.
+     */
+    static final int DEPTH = 19;
+
+    /** The deepest clip depth a drawn fragment writes: one below the far plane, as vexelray's {@code ClipDepth} has it. */
+    static final float DEEPEST_DRAWN = Math.nextDown(1.0f);
+    /** A ray's distance at or past this met nothing: the sky. */
+    private static final float NOTHING = 1e29f;
 
     static final int PUSH_BYTES = MEMBERS.length * Float.BYTES;
 
@@ -83,6 +94,8 @@ final class Picture {
         final LocalVar count;
         final LocalVar sx;
         final LocalVar sz;
+        /** How far along the ray the nearest thing it met is, a body or the floor, in metres; set by {@link #background}. */
+        LocalVar seen;
 
         Frame(Body b) {
             LocalVar uv = b.let("uv", input(UV));
@@ -123,6 +136,8 @@ final class Picture {
         LocalVar[] d = frame.d;
         LocalVar[] eye = frame.eye;
         LocalVar up = b.let("up", clamp(add(mul(v(d[1]), f(0.5)), f(0.5)), f(0), f(1)));
+        LocalVar seen = b.let("seen", v(best));
+        frame.seen = seen;
         LocalVar[] rgb = new LocalVar[3];
         for (int a = 0; a < 3; a++) {
             rgb[a] = b.let("rgb", mix(f(SKY_LOW[a]), f(SKY_HIGH[a]), v(up)));
@@ -135,6 +150,7 @@ final class Picture {
                 Expr inside = and(and(gt(v(fx), f(0)), lt(v(fx), v(frame.sx))),
                         and(gt(v(fz), f(0)), lt(v(fz), v(frame.sz))));
                 first.when(inside, ground -> {
+                    ground.set(seen, v(t));
                     LocalVar s = ground.let("s", add(floor(div(v(fx), f(CHECKER))), floor(div(v(fz), f(CHECKER)))));
                     LocalVar odd = ground.let("odd", sub(v(s), mul(f(2), floor(div(v(s), f(2))))));
                     for (int a = 0; a < 3; a++) {
@@ -180,39 +196,28 @@ final class Picture {
         }
     }
 
-    /** The colour written, and the fragment stage as SPIR-V. Pair it with {@code Fullscreen.triangleVertexWithUvSpirv()}. */
-    static byte[] finish(Body b, LocalVar[] rgb) {
+    /**
+     * The colour written, and the depth: the nearest thing the ray met ({@link Frame#seen}) as the clip depth the push
+     * block's convention gives ({@link #DEPTH}), so that another technique sharing the depth buffer, a fluid's march,
+     * occludes this picture where it is nearer and is occluded where it is not. The sky is {@link #DEEPEST_DRAWN}. The
+     * ray's distance is radial; the convention takes the planar one, the distance along the camera's forward axis.
+     * Then the fragment stage as SPIR-V. Pair it with {@code Fullscreen.triangleVertexWithUvSpirv()}.
+     */
+    static byte[] finish(Body b, Frame frame, LocalVar[] rgb) {
         b.write(COLOR, vec4(vec3(v(rgb[0]), v(rgb[1]), v(rgb[2])), f(1)));
+        LocalVar depth = b.let("depth", f(DEEPEST_DRAWN));
+        LocalVar seen = frame.seen;
+        b.when(lt(v(seen), f(NOTHING)), met -> {
+            Expr along = add(add(mul(v(frame.d[0]), pushed(PUSH, 9)), mul(v(frame.d[1]), pushed(PUSH, 10))),
+                    mul(v(frame.d[2]), pushed(PUSH, 11)));
+            LocalVar planar = met.let("planar", max(mul(mul(v(seen), along), pushed(PUSH, DEPTH + 2)), f(1e-6)));
+            met.set(depth, clamp(sub(pushed(PUSH, DEPTH), div(pushed(PUSH, DEPTH + 1), v(planar))), f(0),
+                    f(DEEPEST_DRAWN)));
+        });
+        b.write(Builtin.FRAG_DEPTH, v(depth));
         Function main = new Function("main", new Type.FunctionType(Type.VOID, List.of()), b.finish());
         return new CoreToSpirv().lower(new CoreModule().addEntryPoint(EntryPoint.of(main, ShaderStage.FRAGMENT)))
                 .toByteArray();
-    }
-
-    /**
-     * The push constants for one frame, as the bytes the pipeline takes.
-     *
-     * @param eye     where the eye is, in the simulation's coordinates
-     * @param right   the camera's right, unit length; likewise {@code up} and {@code forward}
-     * @param alpha   how far between the last two steps to show the bodies, 0 to 1
-     * @param count   how many bodies
-     * @param extent  the box, {@code sx, sy, sz}
-     * @param squash  how much a sphere is squashed by what presses it: 0 for not at all, 1.5 for its overlaps just
-     *                closed, more to exaggerate. Boxes are not squashed.
-     */
-    static byte[] push(double[] eye, double[] right, double[] up, double[] forward, double aspect, float alpha,
-                       int count, double[] extent, double squash) {
-        ByteBuffer bytes = ByteBuffer.allocate(PUSH_BYTES).order(ByteOrder.LITTLE_ENDIAN);
-        for (double[] vector : new double[][] {eye, right, up, forward}) {
-            for (double value : vector) {
-                bytes.putFloat((float) value);
-            }
-        }
-        bytes.putFloat((float) aspect).putFloat(alpha).putFloat(count);
-        for (double e : extent) {
-            bytes.putFloat((float) e);
-        }
-        bytes.putFloat((float) squash);
-        return bytes.array();
     }
 
     static Expr dot(LocalVar[] a, LocalVar[] b) {

@@ -29,6 +29,8 @@
         <module>vexelray-sim-physics-core</module>
         <!-- The coupled step on the VexelRay stack: one runner over both simulations' resident buffers. -->
         <module>vexelray-sim-physics-gui</module>
+        <!-- The two coupled, on screen: a box in water. -->
+        <module>vexelray-sim-physics-demo</module>
     </modules>
 
     <properties>

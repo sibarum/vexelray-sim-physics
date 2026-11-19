@@ -397,6 +397,94 @@ public final class Flip3 {
         });
     }
 
+    /** Invocations that sum the impulses in {@link #loadParts}, each a share of the nodes. */
+    public static final int LOAD_PARTS = 256;
+    /** The six sums: the impulse along x, y, z, and its moment about the solid's centre about x, y, z, in node units. */
+    public static final int LOAD_WORDS = 6;
+    static final String[] LOAD_PARTS_NAMES = {"solid", "gix", "giy", "giz", "loadParts"};
+    static final String[] LOAD_SUM_NAMES = {"loadParts", "load"};
+    public static final List<Buffer> LOAD_PARTS_BUFFERS = bind(LOAD_PARTS_NAMES);
+    public static final List<Buffer> LOAD_SUM_BUFFERS = bind(LOAD_SUM_NAMES);
+
+    /**
+     * One invocation each of {@link #LOAD_PARTS}: the impulses the solid took at every {@code LOAD_PARTS}th node from its
+     * own, summed, with their moments about the solid's centre, into its six words of {@code loadParts}; and each node it
+     * read set to zero, for the next interval to accumulate from. {@link #loadSum} adds the parts. So what the fluid did
+     * to the solid comes back as six numbers, not three grids, and the grids are zeroed where they are.
+     */
+    public static Function loadParts(int nx, int ny, int nz) {
+        List<Buffer> bs = LOAD_PARTS_BUFFERS;
+        Buffer solid = bs.get(0);
+        Buffer[] impulse = {bs.get(1), bs.get(2), bs.get(3)};
+        Buffer parts = bs.get(4);
+        Body b = new Body();
+        LocalVar part = b.let("part", new Expr.InvocationId());
+        b.when(lt(v(part), i(LOAD_PARTS)), t -> {
+            LocalVar[] sum = new LocalVar[LOAD_WORDS];
+            for (int k = 0; k < LOAD_WORDS; k++) {
+                sum[k] = t.let("sum", f(0));
+            }
+            LocalVar[] centre = {t.let("cx", load(solid, i(0))), t.let("cy", load(solid, i(1))),
+                    t.let("cz", load(solid, i(2)))};
+            LocalVar node = t.let("node", v(part));
+            t.loop(lt(v(node), i(nx * ny * nz)), each -> {
+                LocalVar[] j = new LocalVar[3];
+                for (int a = 0; a < 3; a++) {
+                    j[a] = each.let("j", load(impulse[a], v(node)));
+                    each.store(impulse[a], v(node), f(0));
+                    each.set(sum[a], add(v(sum[a]), v(j[a])));
+                }
+                LocalVar[] r = {
+                    each.let("rx", sub(toFloat(mod(v(node), i(nx))), v(centre[0]))),
+                    each.let("ry", sub(toFloat(mod(div(v(node), i(nx)), i(ny))), v(centre[1]))),
+                    each.let("rz", sub(toFloat(div(v(node), i(nx * ny))), v(centre[2])))};
+                each.set(sum[3], add(v(sum[3]), sub(mul(v(r[1]), v(j[2])), mul(v(r[2]), v(j[1])))));
+                each.set(sum[4], add(v(sum[4]), sub(mul(v(r[2]), v(j[0])), mul(v(r[0]), v(j[2])))));
+                each.set(sum[5], add(v(sum[5]), sub(mul(v(r[0]), v(j[1])), mul(v(r[1]), v(j[0])))));
+                each.set(node, add(v(node), i(LOAD_PARTS)));
+            });
+            for (int k = 0; k < LOAD_WORDS; k++) {
+                t.store(parts, add(mul(v(part), i(LOAD_WORDS)), i(k)), v(sum[k]));
+            }
+        });
+        return function("flip3LoadParts", b);
+    }
+
+    /** One invocation: {@link #loadParts}' six sums added over the parts, into {@code load}. */
+    public static Function loadSum() {
+        List<Buffer> bs = LOAD_SUM_BUFFERS;
+        Buffer parts = bs.get(0);
+        Buffer out = bs.get(1);
+        Body b = new Body();
+        LocalVar one = b.let("one", new Expr.InvocationId());
+        b.when(lt(v(one), i(1)), t -> {
+            for (int k = 0; k < LOAD_WORDS; k++) {
+                int word = k;
+                LocalVar sum = t.let("total", f(0));
+                LocalVar part = t.let("p", i(0));
+                t.loop(lt(v(part), i(LOAD_PARTS)), each -> {
+                    each.set(sum, add(v(sum), load(parts, add(mul(v(part), i(LOAD_WORDS)), i(word)))));
+                    each.set(part, add(v(part), i(1)));
+                });
+                t.store(out, i(k), v(sum));
+            }
+        });
+        return function("flip3LoadSum", b);
+    }
+
+    /**
+     * What the fluid did to {@code solid}, from {@link #loadSum}'s six sums: the impulse in node units and its moment
+     * about the centre, over the interval, to the contract's newtons and newton-metres. See {@link #solidLoad(float[],
+     * float[], float[], int, int, Solid, double, double, double, double)} for the units.
+     */
+    public static Load solidLoad(float[] sums, double cell, double density, double rho0, double seconds) {
+        double mass = density * cell * cell * cell / rho0;
+        double force = mass * cell / seconds;
+        double torque = force * cell;
+        return new Load(sums[0] * force, sums[1] * force, sums[2] * force, sums[3] * torque, sums[4] * torque,
+                sums[5] * torque);
+    }
+
     /**
      * {@code solid} as the {@code solid} buffer holds it: in node units, its centre at {@code x / cell} nodes along x
      * and its velocity {@code u / cell} nodes a second; the orientation and the spin are the same in either. As 32-bit

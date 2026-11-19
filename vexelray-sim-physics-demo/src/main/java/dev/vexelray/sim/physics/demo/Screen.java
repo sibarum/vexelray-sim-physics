@@ -1,0 +1,229 @@
+package dev.vexelray.sim.physics.demo;
+
+import dev.vexelray.framework.api.Subscribe;
+import dev.vexelray.framework.api.View;
+import dev.vexelray.framework.core.WindowOpened;
+import dev.vexelray.gui.core.Gui;
+import dev.vexelray.gui.core.Node;
+import dev.vexelray.gui.core.TechniqueView;
+import dev.vexelray.gui.core.input.Shortcut;
+import dev.vexelray.gui.core.layout.LayoutEnums.AlignItems;
+import dev.vexelray.gui.core.layout.LayoutEnums.Direction;
+import dev.vexelray.gui.core.layout.Length;
+import dev.vexelray.gui.core.style.Role;
+import dev.vexelray.gui.keymap.Keymap;
+import dev.vexelray.gui.widget.Button;
+import dev.vexelray.gui.widget.Inspector;
+import dev.vexelray.gui.widget.TechniquePane;
+import dev.vexelray.gui.widget.TitleBar;
+import dev.vexelray.sim.core.gui.DemoLook;
+import dev.vexelray.sim.core.gui.Orbit;
+import dev.vexelray.sim.core.gui.OrbitControl;
+import dev.vexelray.sim.core.gui.Pick;
+import dev.vexelray.sim.fluid.gui.SurfaceTechnique;
+import dev.vexelray.sim.physics.demo.Messages.Act;
+import dev.vexelray.sim.physics.demo.Messages.Clock;
+import dev.vexelray.sim.physics.demo.Messages.Press;
+import dev.vexelray.sim.physics.demo.Messages.Report;
+import dev.vexelray.sim.physics.demo.Messages.Shown;
+import dev.vexelray.sim.physics.demo.Messages.Start;
+import dev.vexelray.sim.rigid.gui.RigidTechnique;
+import dev.vexelray.sim.rigid.gui.Shape;
+import dev.vexelray.surface.Surface;
+import sibarum.atchung.Sender;
+import sibarum.tactroller.api.Key;
+
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The window: the box in the water on the left, and on the right the transport, the box's density and the readings. A
+ * {@code @View}, so it runs on the GUI thread, and tells {@link Physics} what is asked as messages.
+ *
+ * <h2>One picture of two simulations</h2>
+ *
+ * The box's technique ({@link RigidTechnique}: the sky, the floor and the box, traced) and the water's
+ * ({@link SurfaceTechnique}: its surface, marched) draw into one {@link TechniqueView} with a depth buffer, through the
+ * same lens and the same camera, each writing its own depth in the march's convention. So the water hides what is under
+ * it, and the box shows above it, per pixel. The host draws it, from the two feeds the physics lane keeps; nothing
+ * waits for physics.
+ */
+@View
+final class Screen implements AutoCloseable {
+
+    /** The densities offered, as a share of the water's. */
+    static final List<Double> DENSITIES = List.of(0.25, 0.5, 0.75, 0.9);
+    private static final double WATER = 1000;
+
+    enum Line { TIME, HEIGHT, FORCE, SPEED, COST, PROBLEM, KEYS }
+
+    private final Gui gui;
+    private final Sender<Start> start;
+    private final Sender<Clock> clock;
+    private final Sender<Inspector.Values> told;
+    private final Orbit orbit = new Orbit();
+    private final Node canvas;
+    private final OrbitControl orbitControl;
+    private final Inspector settings;
+    private final Button reset;
+    private final Button pause;
+    private final Map<Line, Node> lines = new EnumMap<>(Line.class);
+    private TechniqueView view;
+    private double density = 0.5;
+    private boolean paused;
+
+    Screen(Gui gui, Keymap keys, TitleBar titleBar, Sender<Start> start, Sender<Clock> clock,
+           Sender<Inspector.Values> told, Sender<Press> press) {
+        this.gui = gui;
+        this.start = start;
+        this.clock = clock;
+        this.told = told;
+        RigidTechnique.prepare(Shape.BOXES);
+
+        canvas = gui.column()
+                .width(Length.grow(1f)).height(Length.FILL)
+                .corner(DemoLook.CORNER)
+                .clip(true)
+                .background(gui.theme().color(Role.WELL));
+        gui.landmark("view", canvas);
+        orbitControl = new OrbitControl(gui, canvas, orbit);
+
+        reset = new Button(gui, "Let go again").name("transport.reset");
+        pause = new Button(gui, "Pause").name("transport.pause");
+        for (Button b : new Button[] {reset, pause}) {
+            b.node().width(Length.grow(1f));
+        }
+        gui.landmark("transport.reset", reset.node());
+        gui.landmark("transport.pause", pause.node());
+        Node transport = gui.row().width(Length.FILL).gap(DemoLook.GAP).children(reset.node(), pause.node());
+        settings = new Inspector(gui).name("settings").add(new Pick<>("density", "Box", "Density", DENSITIES,
+                d -> String.format("%.2f of water", d)));
+
+        Node about = gui.text("A box let go above still water. The water and the box are two simulations that do not know "
+                        + "each other; every millisecond the box tells the water where it is, and the water tells the box "
+                        + "what it did to it. It settles where Archimedes says: under by its density's share of its height.")
+                .width(Length.FILL).font(DemoLook.UI).textSize(DemoLook.LABEL).textColor(gui.theme().color(Role.DIM));
+        Node[] readings = new Node[Line.values().length];
+        for (Line line : Line.values()) {
+            Node node = gui.text(" ").width(Length.FILL)
+                    .font(line == Line.KEYS ? DemoLook.UI : DemoLook.MONO)
+                    .textSize(line == Line.KEYS ? DemoLook.SMALL : DemoLook.LABEL)
+                    .textColor(gui.theme().color(line == Line.PROBLEM ? Role.DANGER
+                            : line == Line.KEYS ? Role.DIM : Role.INK));
+            gui.landmark("reading." + line.name().toLowerCase(java.util.Locale.ROOT), node);
+            lines.put(line, node);
+            readings[line.ordinal()] = node;
+        }
+        lines.get(Line.KEYS).text("Space pause · R let go again · drag to turn · wheel to zoom");
+        Node heading = gui.text("Readings").font(DemoLook.UI).textSize(DemoLook.HEADING)
+                .textColor(gui.theme().color(Role.INK));
+        Node panel = gui.column().direction(Direction.COLUMN)
+                .width(Length.rem(26)).height(Length.FILL)
+                .gap(DemoLook.GAP).padding(DemoLook.WIDE, DemoLook.WIDE)
+                .background(gui.theme().color(Role.PANEL))
+                .children(transport, settings.node(), about, heading,
+                        gui.column().direction(Direction.COLUMN).width(Length.FILL).gap(DemoLook.TIGHT)
+                                .children(readings));
+
+        Node body = gui.row()
+                .width(Length.FILL).height(Length.grow(1f))
+                .gap(DemoLook.GAP).padding(DemoLook.WIDE, DemoLook.WIDE)
+                .alignItems(AlignItems.STRETCH)
+                .children(canvas, panel);
+        gui.root().direction(Direction.COLUMN)
+                .background(gui.theme().color(Role.PAGE))
+                .children(titleBar.node(), body);
+
+        keys.action("physics.pause", "Pause, or run on", Shortcut.of(Key.SPACE)).sends(press, new Press(Act.PAUSE));
+        keys.action("physics.reset", "Let the box go again", Shortcut.of(Key.R)).sends(press, new Press(Act.RESET));
+    }
+
+    /** The window is up, and the physics lane with it: the first start. */
+    @Subscribe
+    public void opened(WindowOpened m) {
+        told.send(new Inspector.Values(settings.address(), Map.of("density", density)));
+        clock.send(new Clock(false));
+        start.send(new Start(density * WATER));
+    }
+
+    /** A key. */
+    @Subscribe
+    public void press(Press p) {
+        switch (p.act()) {
+            case PAUSE -> {
+                paused = !paused;
+                pause.label(paused ? "Resume" : "Pause");
+                clock.send(new Clock(paused));
+            }
+            case RESET -> start.send(new Start(density * WATER));
+        }
+    }
+
+    /** The transport's buttons. */
+    @Subscribe
+    public void pressed(Button.Pressed b) {
+        if (b.button().equals(reset.address())) {
+            press(new Press(Act.RESET));
+        } else if (b.button().equals(pause.address())) {
+            press(new Press(Act.PAUSE));
+        }
+    }
+
+    /** The density, chosen: the box let go again at it. */
+    @Subscribe
+    public void edited(Inspector.Edited e) {
+        if (e.inspector().equals(settings.address()) && e.property().equals("density")) {
+            density = (Double) e.value();
+            start.send(new Start(density * WATER));
+        }
+    }
+
+    /**
+     * The feeds, once: the box's technique and the water's in one view with a depth buffer, through one lens, the box's
+     * writing its depth in the march's convention.
+     */
+    @Subscribe
+    public void shown(Shown s) {
+        TechniqueView.Params params = new TechniqueView.Params();
+        double[] extent = {s.width(), s.width(), s.width()};
+        RigidTechnique box = new RigidTechnique(Shape.BOXES, 1, extent, orbit, params);
+        SurfaceTechnique water = new SurfaceTechnique(new SurfaceTechnique.Grid(s.nodes(), s.nodes(), s.nodes(), 1),
+                orbit, RigidTechnique.FOCAL_LENGTH);
+        box.depth(water.depthNear(), water.depthFar());
+        Surface.Rgb sky = SurfaceTechnique.sky();
+        TechniqueView made = TechniqueView.of(params, box, water)
+                .bind(box, RigidTechnique.SHOWN, s.box())
+                .bind(water, SurfaceTechnique.GRID, s.water())
+                .depth(true)
+                .clear((float) sky.r(), (float) sky.g(), (float) sky.b(), 1f);
+        canvas.arrange(new TechniquePane(gui, made).node());
+        if (view != null) {
+            view.close();
+        }
+        view = made;
+    }
+
+    /** The readings. */
+    @Subscribe
+    public void report(Report r) {
+        lines.get(Line.TIME).text(String.format("%.2f s · %d exchanges a step · world at %.0f%%%s", r.time(),
+                r.exchanges(), 100 * r.keepingUp(), paused ? " · paused" : ""));
+        lines.get(Line.HEIGHT).text(String.format("Box at %.1f cm · Archimedes says %.1f cm (%+.1f mm)",
+                100 * r.height(), 100 * r.expected(), 1000 * (r.height() - r.expected())));
+        lines.get(Line.FORCE).text(String.format("Water lifts %.1f N · it weighs %.1f N", r.lift(), r.weight()));
+        lines.get(Line.SPEED).text(String.format("Moving %+.3f m/s · density %.0f kg/m³", r.speed(), r.density()));
+        lines.get(Line.COST).text(String.format("A world step %.1f ms of a 16.7 ms budget", r.stepMs()));
+        lines.get(Line.PROBLEM).text(r.problem().isEmpty() ? " " : r.problem());
+    }
+
+    /** The view and the orbit's input; the feeds are the physics lane's to close. */
+    @Override
+    public void close() {
+        if (view != null) {
+            view.close();
+        }
+        orbitControl.close();
+        settings.close();
+    }
+}

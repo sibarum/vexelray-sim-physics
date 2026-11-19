@@ -271,13 +271,14 @@ public final class Boxes {
 
     /**
      * A force and a torque on each box from outside the bodies, such as a fluid's (the boundary contract, sim-core's
-     * {@code Load}): newtons along x, y, z, and newton-metres about the box's centre, in the world's frame. They stay
-     * until they are written again, and start at zero.
+     * {@code Load}): {@link #EXTERNAL_WORDS} words a box, newtons along x, y, z, then newton-metres about the box's
+     * centre, in the world's frame. Mapped, so the host writes it where it is; it stays until it is written again, and
+     * starts at zero.
      */
-    public static final String[] EXTERNAL = {"fx", "fy", "fz", "tx", "ty", "tz"};
+    public static final String EXTERNAL = "external";
+    public static final int EXTERNAL_WORDS = 6;
 
-    static final String[] VELOCITIES_NAMES = {"u", "v", "w", "im", "params", "lx", "ly", "lz", "fx", "fy", "fz", "tx",
-            "ty", "tz"};
+    static final String[] VELOCITIES_NAMES = {"u", "v", "w", "im", "params", "lx", "ly", "lz", EXTERNAL};
     static final List<Buffer> VELOCITIES_BUFFERS = bind(VELOCITIES_NAMES);
 
     /**
@@ -288,8 +289,7 @@ public final class Boxes {
         List<Buffer> bs = VELOCITIES_BUFFERS;
         Buffer params = bs.get(4);
         Buffer[] momentum = {bs.get(5), bs.get(6), bs.get(7)};
-        Buffer[] force = {bs.get(8), bs.get(9), bs.get(10)};
-        Buffer[] torque = {bs.get(11), bs.get(12), bs.get(13)};
+        Buffer external = bs.get(8);
         int[] gravity = {GX, GY, GZ};
         Body b = new Body();
         LocalVar s = b.let("s", new Expr.InvocationId());
@@ -297,14 +297,47 @@ public final class Boxes {
             LocalVar inverseMass = t.let("im", load(bs.get(3), v(s)));
             t.when(gt(v(inverseMass), f(0)), free -> {
                 LocalVar h = free.let("h", load(params, i(H)));
+                LocalVar base = free.let("base", mul(v(s), i(EXTERNAL_WORDS)));
                 for (int a = 0; a < 3; a++) {
-                    Expr pull = add(load(params, i(gravity[a])), mul(load(force[a], v(s)), v(inverseMass)));
+                    Expr pull = add(load(params, i(gravity[a])),
+                            mul(load(external, add(v(base), i(a))), v(inverseMass)));
                     free.store(bs.get(a), v(s), add(load(bs.get(a), v(s)), mul(v(h), pull)));
-                    free.store(momentum[a], v(s), add(load(momentum[a], v(s)), mul(v(h), load(torque[a], v(s)))));
+                    free.store(momentum[a], v(s), add(load(momentum[a], v(s)),
+                            mul(v(h), load(external, add(v(base), i(3 + a))))));
                 }
             });
         });
         return function("boxesVelocities", b);
+    }
+
+    /** The state {@link #report} copies, in this order, for each box. */
+    public static final String[] STATE = {"x", "y", "z", "u", "v", "w", "lx", "ly", "lz", "qx", "qy", "qz", "qw"};
+    /** Where {@link #report} copies it: mapped, {@code STATE.length} words a box, so the host reads it where it is. */
+    public static final String REPORTED = "reported";
+    static final String[] REPORT_NAMES = names(STATE, REPORTED);
+    static final List<Buffer> REPORT_BUFFERS = bind(REPORT_NAMES);
+
+    /**
+     * One invocation per box, as a step ends: its state ({@link #STATE}) copied into {@link #REPORTED}, so a coupling
+     * that asks where the box is after every step reads a few mapped words rather than thirteen buffers.
+     */
+    public static Function report() {
+        List<Buffer> bs = REPORT_BUFFERS;
+        Buffer out = bs.get(STATE.length);
+        Body b = new Body();
+        LocalVar s = b.let("s", new Expr.InvocationId());
+        b.when(lt(v(s), new Expr.InvocationCount()), t -> {
+            for (int k = 0; k < STATE.length; k++) {
+                t.store(out, add(mul(v(s), i(STATE.length)), i(k)), load(bs.get(k), v(s)));
+            }
+        });
+        return function("boxesReport", b);
+    }
+
+    private static String[] names(String[] first, String last) {
+        String[] out = java.util.Arrays.copyOf(first, first.length + 1);
+        out[first.length] = last;
+        return out;
     }
 
     static final String[] POSITIONS_NAMES = {"x", "y", "z", "u", "v", "w", "im", "params", "lx", "ly", "lz", "qx",

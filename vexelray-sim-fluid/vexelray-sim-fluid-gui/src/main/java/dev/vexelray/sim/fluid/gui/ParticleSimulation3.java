@@ -151,6 +151,9 @@ public final class ParticleSimulation3 implements AutoCloseable {
         lod.addAll(step.lod());
         runner.prepare(step.step());
         runner.prepare(lod);
+        if (!step.solidLoad().isEmpty()) {
+            runner.prepare(step.solidLoad());
+        }
         return new Prepared(step, tension, plastic, accelerator, runner, List.copyOf(lod));
     }
 
@@ -437,23 +440,24 @@ public final class ParticleSimulation3 implements AutoCloseable {
 
     /**
      * What the fluid did to {@code solid} over the steps since the last call, which ran {@code seconds}: the force and
-     * the torque about its centre (sim-core's {@link Load}), from the impulse each node gave it. Reads the impulses back,
-     * which waits for the steps, and sets them to zero for the next interval.
+     * the torque about its centre (sim-core's {@link Load}), from the impulse each node gave it. The impulses are summed
+     * on the device into six numbers, and set to zero there for the next interval ({@link Flip3#loadParts}); this waits
+     * for that one submission, and reads the six where they are.
      *
+     * @param solid   the solid as the fluid was told it, for these steps; its centre is the device's already
      * @param cell    the node spacing, in metres
      * @param density the water's density at rest, in kilograms a cubic metre
      * @param rho0    its rest density in the simulation's own units, as its parameters have it
      */
     public Load load(Solid solid, double cell, double density, double rho0, double seconds) {
         requireSolid();
-        float[] gix = read("gix");
-        float[] giy = read("giy");
-        float[] giz = read("giz");
-        float[] zero = new float[gix.length];
-        write("gix", zero);
-        write("giy", zero);
-        write("giz", zero);
-        return Flip3.solidLoad(gix, giy, giz, step.nx, step.ny, solid, cell, density, rho0, seconds);
+        runner.run(step.solidLoad()).await();
+        int[] words = runner.peek("load");
+        float[] sums = new float[words.length];
+        for (int k = 0; k < words.length; k++) {
+            sums[k] = Float.intBitsToFloat(words[k]);
+        }
+        return Flip3.solidLoad(sums, cell, density, rho0, seconds);
     }
 
     private void requireSolid() {

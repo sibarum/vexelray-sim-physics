@@ -109,7 +109,7 @@ final class BoxShader {
                 box.set(rgb[a], mul(v(rgb[a]), mix(f(1), f(EDGE_LIGHT), v(edged))));
             }
         });
-        return Picture.finish(b, rgb);
+        return Picture.finish(b, frame, rgb);
     }
 
     /**

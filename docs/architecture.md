@@ -65,3 +65,19 @@ for.
 half the water's density, let go on the surface, settles a quarter of a cell deeper than Archimedes says (the solid
 is the nodes inside it), with the water's lift 70.7 N against its weight of 70.6 N. The root `docs/TODO.md` has what
 is left.
+
+## The coupled demo
+
+`vexelray-sim-physics-demo` (2026-11-18) is the first application of the two together: a box let go above still
+water. It has the same shape as each simulation's own demo. `Physics` is a component on a lane of its own, lent the
+compute queue and `Feeds`; it makes the water and the box on that queue, couples them with a `Coupling` every
+millisecond, and keeps the water's grid and the box's step in two device-written feeds once a world step. `Screen` is
+a `@View` with the panel and the readings: the box's height against where Archimedes puts it, the water's lift
+against its weight, the world's speed.
+
+**One picture of two simulations.** Both feeds are bound in one `TechniqueView` with a depth buffer. The box's
+technique draws first (sky, floor, box), the water's march second. Both draw through one lens: the march takes
+`RigidTechnique.FOCAL_LENGTH`. Both share one camera: the same `Orbit`, of the same box mapped to a cube two units
+across. Both use one depth convention: the box's ray tracer writes the march's `ClipDepth` from its own hit distance
+(`RigidTechnique.depth`). So the water hides what is under it and the box shows above it, per pixel, with nothing
+composited by hand.

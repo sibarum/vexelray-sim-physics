@@ -10,16 +10,25 @@
       - **The solid is the nodes inside it**, so its surface is where a node falls, and the box sits a quarter of a
         cell deep: at 40³, 6.5 mm of an 8 cm draft. A boundary at the box's true surface (each node's share of it
         covered, or the particles kept out at the advect) would take that out.
-      - **The load is summed on the host**: three `n³` impulse buffers read back every exchange, and set to zero.
-        A reduction on the device, to six numbers, would make the exchange cheap enough for every step.
       - **One solid, a box.** The `solid` buffer holds one; a ship is several, and spheres need their own inside.
       - **The coupling holds one body.** `Coupling` (vexelray-sim-physics-core, 2026-11-18) runs the exchange over
         `CoupledFluid` and `CoupledBodies`, met in -gui by `CoupledWater` and `CoupledBoxes`; it couples the one body
         it is given, as the fluid holds one solid. Its exchange is explicit: every millisecond held for a box half the
         water's density, and a lighter body may need it more often, or an implicit one.
-      - **Nothing runs the coupling on a lane or shows it.** The demo needs a component that runs a `Coupling` and
-        keeps both simulations' pictures in feeds, as each demo's `Physics` does for its own.
       - **Only the three-dimensional fluid takes a solid**; the two-dimensional `Flip` has none.
+- [ ] **What the coupled demo (vexelray-sim-physics-demo, 2026-11-18) left.** It runs a `Coupling` on a physics lane,
+      water at 40³ and one box, and draws both in one `TechniqueView` with a depth buffer: `RigidTechnique` writes its
+      depth in the march's convention (`RigidTechnique.depth`, `Picture.finish`), and `SurfaceTechnique` marches
+      through the box picture's lens. The load is summed on the device (`Flip3.loadParts`, `loadSum`) and the box's
+      state and load go through mapped buffers (`Boxes.report`, `Boxes.EXTERNAL`), which took a world step from
+      160 ms to 37 ms. Left:
+      - **The world runs at 45% of real time.** A world step is 14 exchanges, each two or three of the water's steps
+        (about 142,000 particles), the device's sum, and a step of the box, each a submission waited for. Recording an
+        exchange as one submission (namespaced buffers, above), or exchanging every 2 ms if that holds, would close
+        much of the rest; fewer particles a cell, as the fluid demo's control has it, the remainder.
+      - **No native image and no installer**: vexelray-dist ships the fluid and rigid demos, not this one.
+      - **The box's picture does not blend between steps**: its `alpha` param stays at zero, a millisecond behind,
+        which shows nothing at 60 Hz but would at a slower exchange.
 - [ ] **Static SDF geometry both simulations meet**, such as an endless tunnel system: a tiled layout (3D Truchet
       tiles or a gyroid) carved with fractal detail (a Menger sponge, inversion fractals, layered noise).
 - [ ] **A body that holds fluid**, such as a potion bottle carried and swung: a closed patch of fluid (prop scale)

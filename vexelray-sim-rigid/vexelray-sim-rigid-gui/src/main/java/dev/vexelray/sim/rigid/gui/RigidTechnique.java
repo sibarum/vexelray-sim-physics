@@ -39,8 +39,14 @@ public final class RigidTechnique implements RenderTechnique {
 
     /** Params: the blend between the step's last two positions, 0 to 1. */
     public static final int ALPHA = 0;
-    /** Params: the squash, as {@link Picture#push} takes it. */
+    /** Params: how much a sphere is squashed by what presses it: 0 for not at all, 1.5 for its overlaps just closed. */
     public static final int SQUASH = 1;
+
+    /**
+     * The lens the picture is traced through, as a focal length: the distance from the eye to an image plane half a
+     * unit high. A technique sharing the view, such as a fluid's march, uses the same one so the two line up.
+     */
+    public static final double FOCAL_LENGTH = 1 / Picture.TAN_HALF;
 
     /** Each shape's fragment shader, made off the drawing thread as soon as it is asked for. */
     private static final FragmentShaders SHADERS = new FragmentShaders();
@@ -56,6 +62,9 @@ public final class RigidTechnique implements RenderTechnique {
     private DrawCommands commands;
     private Arena arena;
     private MemorySegment push;
+    /** The depth convention's {@code A} and {@code B}, as {@link #depth} sets them; zero where nothing shares the picture. */
+    private double depthA;
+    private double depthB;
 
     /**
      * @param extent the box, {@code sx, sy, sz}, in metres
@@ -80,6 +89,18 @@ public final class RigidTechnique implements RenderTechnique {
         SHADERS.request(shape);
     }
 
+    /**
+     * Writes depth in the convention another technique in the same view writes it, so that the two occlude each other
+     * per pixel in a view with a depth buffer ({@code TechniqueView.depth}): vexelray's {@code ClipDepth} of
+     * {@code near} and {@code far}, measured in the orbit's units, in which the box's longest side is two across. That is
+     * the frame a fluid's march of the same box works in. Before the view is first drawn.
+     */
+    public RigidTechnique depth(double near, double far) {
+        this.depthA = far / (far - near);
+        this.depthB = far * near / (far - near);
+        return this;
+    }
+
     @Override
     public List<TechniqueBinding> bindings() {
         return List.of(TechniqueBinding.buffer(SHOWN));
@@ -89,10 +110,11 @@ public final class RigidTechnique implements RenderTechnique {
     @Override
     public void realize(TechniqueContext ctx) {
         VulkanDevice device = ((VulkanTechniqueContext) ctx).device();
+        GraphicsPipeline.Config config = new GraphicsPipeline.Config(0, List.of(), new long[] {ctx.bindingLayout()},
+                false, Vk.SHADER_STAGE_FRAGMENT_BIT, Picture.PUSH_BYTES, true);
         pipeline = new GraphicsPipeline(device, ctx.renderPass(), ctx.width(), ctx.height(),
                 Fullscreen.triangleVertexWithUvSpirv(), Fullscreen.ENTRY_POINT, SHADERS.await(shape), "main",
-                new GraphicsPipeline.Config(0, List.of(), new long[] {ctx.bindingLayout()}, false,
-                        Vk.SHADER_STAGE_FRAGMENT_BIT, Picture.PUSH_BYTES, true));
+                ctx.hasDepth() ? config.withDepth(GraphicsPipeline.Config.Depth.TEST_AND_WRITE) : config);
         commands = new DrawCommands(device);
         arena = Arena.ofConfined();
         push = arena.allocate(Picture.PUSH_BYTES, Float.BYTES);
@@ -125,6 +147,7 @@ public final class RigidTechnique implements RenderTechnique {
         at = put(at, aspect, params.get(ALPHA), bodies);
         at = put(at, sx, sy, sz);
         push.set(ValueLayout.JAVA_FLOAT, at, params.get(SQUASH));
+        put(Picture.DEPTH * Float.BYTES, depthA, depthB, 1 / scale);
         commands.bindPipeline(frame.commandBuffer(), pipeline);
         commands.bindDescriptorSet(frame.commandBuffer(), pipeline, bindingSet(), frame.bindings());
         commands.pushFragment(frame.commandBuffer(), pipeline, push, Picture.PUSH_BYTES);

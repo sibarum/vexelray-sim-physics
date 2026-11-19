@@ -29,6 +29,7 @@ public final class Flip3Step implements Buffered {
     private final List<Pass> step;
     private final List<Pass> lod;
     private final List<Pass> lodTarget;
+    private final List<Pass> solidLoad;
 
     /** A step over an {@code nx × ny × nz} grid of nodes and a fixed number of particles, without surface tension. */
     public Flip3Step(int nx, int ny, int nz, int particles) {
@@ -134,6 +135,15 @@ public final class Flip3Step implements Buffered {
             for (String field : List.of("gix", "giy", "giz")) {
                 buffers.put(field, new BufferSpec(field, Body.F32, nodes));
             }
+            buffers.put("loadParts", new BufferSpec("loadParts", Body.F32, Flip3.LOAD_PARTS * Flip3.LOAD_WORDS));
+            // Mapped, so the host reads the six sums where they are, with no submission of its own.
+            buffers.put("load", new BufferSpec("load", Body.F32, Flip3.LOAD_WORDS, true));
+            solidLoad = List.of(
+                    new Pass("loadParts", Flip3.loadParts(nx, ny, nz), Flip3.LOAD_PARTS_BUFFERS,
+                            List.of(Flip3.LOAD_PARTS_NAMES), Flip3.LOAD_PARTS),
+                    new Pass("loadSum", Flip3.loadSum(), Flip3.LOAD_SUM_BUFFERS, List.of(Flip3.LOAD_SUM_NAMES), 1));
+        } else {
+            solidLoad = List.of();
         }
         passes.add(plastic
                 ? new Pass("advect", Flip3.plasticAdvect(nx, ny, nz), Flip3.PLASTIC_ADVECT_BUFFERS,
@@ -170,5 +180,13 @@ public final class Flip3Step implements Buffered {
     /** One step: clear, scatter, the tension's passes if it has them, grid, advect. */
     public List<Pass> step() {
         return step;
+    }
+
+    /**
+     * With a solid, the passes that sum what the fluid did to it since they last ran, into the six words of {@code load},
+     * and set the impulses to zero ({@link Flip3#loadParts}, {@link Flip3#loadSum}); without one, none.
+     */
+    public List<Pass> solidLoad() {
+        return solidLoad;
     }
 }
