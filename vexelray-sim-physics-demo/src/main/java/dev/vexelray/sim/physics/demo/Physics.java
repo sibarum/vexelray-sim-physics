@@ -10,10 +10,12 @@ import dev.vexelray.gui.core.app.ComputeQueue;
 import dev.vexelray.sim.core.coupling.Solid;
 import dev.vexelray.sim.core.gui.AppCompute;
 import dev.vexelray.sim.core.gui.FeedKeeper;
+import dev.vexelray.sim.fluid.gui.Caustics;
 import dev.vexelray.sim.fluid.gui.ParticleSimulation3;
 import dev.vexelray.sim.fluid.particle.Flip3;
 import dev.vexelray.sim.physics.Coupling;
 import dev.vexelray.sim.physics.demo.Messages.Clock;
+import dev.vexelray.sim.physics.demo.Messages.Light;
 import dev.vexelray.sim.physics.demo.Messages.Next;
 import dev.vexelray.sim.physics.demo.Messages.Report;
 import dev.vexelray.sim.physics.demo.Messages.Shown;
@@ -23,6 +25,7 @@ import dev.vexelray.sim.physics.gui.CoupledWater;
 import dev.vexelray.sim.rigid.box.BoxStep;
 import dev.vexelray.sim.rigid.box.Boxes;
 import dev.vexelray.sim.rigid.gui.BoxSimulation;
+import dev.vexelray.sim.rigid.gui.RigidTechnique;
 import sibarum.atchung.Sender;
 
 import java.time.Duration;
@@ -69,6 +72,10 @@ public final class Physics implements AutoCloseable {
     /** How long the water settles at the start, before the box is let go. */
     private static final double SETTLE = 0.3;
     private static final int SLOTS = 4;
+    /** How many times water's own dispersion the light on the floor is bent apart by at first, so its fringes show. */
+    static final double DISPERSION = 10;
+    /** Toward the light, as the box's picture is lit, so the floor's light agrees with its shading. */
+    private static final double[] SUN = RigidTechnique.light();
 
     private final Timer timer;
     private final Sender<Shown> shown;
@@ -81,6 +88,7 @@ public final class Physics implements AutoCloseable {
     private ParticleSimulation3 water;
     private BoxSimulation box;
     private CoupledWater fluid;
+    private Caustics caustics;
     private Coupling coupling;
     private FeedKeeper waterKeeper;
     private FeedKeeper boxKeeper;
@@ -89,6 +97,7 @@ public final class Physics implements AutoCloseable {
     private double dt;
     private int particles;
     private double density = 0.5 * WATER;
+    private double dispersion = DISPERSION;
 
     private boolean paused;
     private long period = STEP_NANOS;
@@ -147,6 +156,15 @@ public final class Physics implements AutoCloseable {
         step(new Next());
     }
 
+    /** How far the floor's light is bent apart by colour, at once, and in every step kept after. */
+    @Subscribe
+    public void light(Light l) {
+        dispersion = l.dispersion();
+        if (coupling != null) {
+            keep();                                                 // so a held world shows it too
+        }
+    }
+
     /** Held, or running again: the grid starts again from now, so nothing is owed for the time before. */
     @Subscribe
     public void clock(Clock c) {
@@ -203,19 +221,25 @@ public final class Physics implements AutoCloseable {
         fluid = new CoupledWater(water, dt, CELL, WATER, 1);
         box = new BoxSimulation(context, new BoxStep(1, 1));
         coupling = new Coupling(fluid, new CoupledBoxes(box, Physics::boxParams), 0, EXCHANGE);
-        waterFeed = feeds.buffers(SLOTS, FeedKeeper.bytes(N * N * N), writer);
-        waterKeeper = water.keeper(waterFeed);
+        caustics = water.caustics(1, Caustics.MAP, Caustics.PHOTONS);
+        waterFeed = feeds.buffers(SLOTS, FeedKeeper.bytes(caustics.words()), writer);
+        waterKeeper = caustics.keeper(waterFeed);
         // The box's picture is its shown buffer; start it once so the buffer is there to keep from.
         box.start(new float[1], new float[1], new float[1], new float[1], new float[1], new float[1], new float[3][1],
                 new float[][] {{0}, {0}, {0}, {1}}, new float[][] {{(float) HX}, {(float) HY}, {(float) HZ}},
                 new float[] {Boxes.BOX_SHAPE}, new float[] {1}, boxParams(coupling.interval()));
         boxFeed = feeds.buffers(SLOTS, FeedKeeper.bytes(box.shownWords()), writer);
         boxKeeper = FeedKeeper.beside(box.accelerator(), box.shown(), boxFeed);
-        shown.send(new Shown(waterFeed, boxFeed, N, WIDTH));
+        shown.send(new Shown(waterFeed, boxFeed, N, caustics.map(), WIDTH));
     }
 
-    /** The water's grid and the box's step, each in a free slot of its feed, handed over at submission. */
+    /**
+     * The water's grid with the light its surface gathers on the floor, the box shadowing it, and the box's step, each
+     * in a free slot of its feed, handed over at submission.
+     */
     private void keep() {
+        Solid s = coupling.solid() != null ? coupling.solid() : box.solid(0);
+        caustics.run(SUN[0], SUN[1], SUN[2], dispersion, s, CELL);
         long now = System.nanoTime();
         waterKeeper.keep(now);
         boxKeeper.keep(now);
@@ -305,6 +329,7 @@ public final class Physics implements AutoCloseable {
         if (waterKeeper != null) {
             waterKeeper.close();
             boxKeeper.close();
+            caustics.close();
         }
         if (water != null) {
             water.close();

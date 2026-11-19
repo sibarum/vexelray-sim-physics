@@ -415,6 +415,23 @@ public final class ParticleSimulation3 implements AutoCloseable {
         return FeedKeeper.beside(accelerator, runner.resident("gm"), feed);
     }
 
+    /**
+     * The light this simulation's surface gathers on the floor under it ({@link Caustics}), worked out beside it on the
+     * device it computes on, and kept with its grid: a keeper from {@link Caustics#keeper} in place of {@link #keeper}.
+     * Made, run and closed on the thread that steps, and closed before this is.
+     *
+     * @param restMass the mass of a node of rest fluid, the surface being where the grid crosses half of it
+     * @param map      texels along a side of the floor's map
+     * @param photons  photons along a side of the lattice traced
+     * @throws IllegalStateException if the simulation is on the CPU
+     */
+    public Caustics caustics(double restMass, int map, int photons) {
+        if (!onGpu()) {
+            throw new IllegalStateException("a simulation on the CPU has no device to trace its light beside");
+        }
+        return new Caustics(accelerator, runner.resident("gm"), nx(), ny(), nz(), restMass, map, photons);
+    }
+
     /** Blocks until every step taken so far has finished: the dependency between the kernels and a draw. */
     public void finish() {
         runner.finish();

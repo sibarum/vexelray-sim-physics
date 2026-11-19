@@ -77,12 +77,61 @@ final class FluidField {
      *                 smoothed step sits
      * @param around   what the water's reflected and refracted rays meet past it, or null for the sky and a backdrop
      */
-    static byte[] fragmentSpirv(SdfScene scene, int nx, int ny, int nz, double restMass, double iso,
+    static byte[] fragmentSpirv(SdfScene scene, int nx, int ny, int nz, double restMass, double iso, int map,
                                 SurfaceTechnique.Surroundings around) {
         Function mass = mass(nx, ny, nz);
-        SdfScene lit = scene.withShading(new WaterShading(mass, restMass, nx, ny, nz, around));
+        Function light = map > 0 ? light(nx, ny, nz, map) : null;
+        SdfScene lit = scene.withShading(new WaterShading(mass, light, restMass, nx, ny, nz, around));
+        List<Function> helpers = new ArrayList<>(List.of(mass));
+        if (light != null) {
+            helpers.add(light);
+        }
+        if (around != null) {
+            helpers.add(around.trace());
+        }
         return SdfComposer.fragmentSpirv(lit, sdf(SdfComposer.SDF_FUNCTION, mass, nx, ny, nz, restMass, iso), null,
-                around == null ? List.of(mass) : List.of(mass, around.trace()));
+                helpers);
+    }
+
+    /** The name of the floor's light sampler, {@code vec3 light(vec3)}. */
+    static final String LIGHT_FUNCTION = "floorLight";
+
+    /**
+     * {@code vec3 light(vec3 p)}: the light on the floor under the world point {@code p}, red, green and blue, where 1 is
+     * the open sun's: {@link Caustics}'s map, kept after the grid in the same buffer, bilinear between texels, held to
+     * the map's edge.
+     */
+    static Function light(int nx, int ny, int nz, int map) {
+        Buffer grid = new Buffer("grid", GRID_BINDING, Ir.F32);
+        double cell = cell(nx, ny, nz);
+        double spanX = nx - 1 - 2 * Caustics.LINING;
+        double spanZ = nz - 1 - 2 * Caustics.LINING;
+        List<Statement> body = new ArrayList<>();
+        // The point in nodes, then in texels, whose centres are half a texel in.
+        Expr qx = Ir.add(Ir.mul(Ir.x(Ir.POINT), Ir.f(1 / cell)), Ir.f((nx - 1) / 2.0 - Caustics.LINING));
+        Expr qz = Ir.add(Ir.mul(Ir.z(Ir.POINT), Ir.f(1 / cell)), Ir.f((nz - 1) / 2.0 - Caustics.LINING));
+        Expr mx = local(body, "mx", Ir.clamp(Ir.sub(Ir.mul(qx, Ir.f(map / spanX)), Ir.f(0.5)), Ir.f(0),
+                Ir.f(map - 1.001)));
+        Expr mz = local(body, "mz", Ir.clamp(Ir.sub(Ir.mul(qz, Ir.f(map / spanZ)), Ir.f(0.5)), Ir.f(0),
+                Ir.f(map - 1.001)));
+        Expr x0 = local(body, "lx0", floor(mx));
+        Expr z0 = local(body, "lz0", floor(mz));
+        Expr tx = local(body, "ltx", Ir.sub(mx, x0));
+        Expr tz = local(body, "ltz", Ir.sub(mz, z0));
+        Expr[] channel = new Expr[3];
+        for (int c = 0; c < 3; c++) {
+            double base = (double) nx * ny * nz + (double) c * map * map;
+            Expr[] corner = new Expr[4];
+            for (int k = 0; k < 4; k++) {
+                Expr index = Ir.add(Ir.add(Ir.mul(Ir.add(z0, Ir.f(k >> 1)), Ir.f(map)), Ir.add(x0, Ir.f(k & 1))),
+                        Ir.f(base));
+                corner[k] = new Expr.BufferLoad(grid, new Expr.Convert(index, Type.int32()));
+            }
+            channel[c] = local(body, "light" + c,
+                    Ir.mix(Ir.mix(corner[0], corner[1], tx), Ir.mix(corner[2], corner[3], tx), tz));
+        }
+        body.add(new Statement.Return(Ir.v3(channel[0], channel[1], channel[2])));
+        return new Function(LIGHT_FUNCTION, new Type.FunctionType(Ir.V3, List.of(Ir.V3)), new Region(body));
     }
 
     /** The vertex stage that pairs with {@link #fragmentSpirv}: the fullscreen triangle that writes {@code vUv}. */

@@ -6,6 +6,7 @@ import dev.vexelray.gui.core.Feeds;
 import dev.vexelray.gui.core.app.ComputeQueue;
 import dev.vexelray.sim.core.gui.FeedKeeper;
 import dev.vexelray.sim.fluid.gui.SurfaceTechnique;
+import dev.vexelray.sim.fluid.gui.Caustics;
 import dev.vexelray.sim.fluid.gui.ParticleSimulation3;
 import dev.vexelray.sim.fluid.gui.Scales;
 import dev.vexelray.sim.fluid.particle.Flip3;
@@ -77,7 +78,11 @@ final class BoxRun implements AutoCloseable {
     private final Map<String, String> alarms = new LinkedHashMap<>();
 
     private ParticleSimulation3 sim;
+    /** How many times water's own dispersion the light on the floor is bent apart by, so its fringes show. */
+    private static final double DISPERSION = 10;
     private FeedKeeper keeper;
+    /** The light the surface gathers on the floor, worked out before each step is kept. */
+    private Caustics caustics;
     private Generation current;
     private long generation;
 
@@ -217,11 +222,12 @@ final class BoxRun implements AutoCloseable {
     private void install(ParticleSimulation3 made, int n) {
         freeRunning();
         if (made.onGpu() && context != null) {
-            SurfaceTechnique.Grid grid = new SurfaceTechnique.Grid(n, n, n, RHO0);
+            SurfaceTechnique.Grid grid = new SurfaceTechnique.Grid(n, n, n, RHO0, Caustics.MAP);
             Feed feed = feeds.buffers(SLOTS, FeedKeeper.bytes(grid.words()), writer);
             generation++;
             feedsOf.put(generation, feed);
-            keeper = made.keeper(feed);
+            caustics = made.caustics(RHO0, Caustics.MAP, Caustics.PHOTONS);
+            keeper = caustics.keeper(feed);
             current = new Generation(generation, feed, grid);
         }
         sim = made;
@@ -246,6 +252,8 @@ final class BoxRun implements AutoCloseable {
         if (keeper != null) {
             keeper.close();
             keeper = null;
+            caustics.close();
+            caustics = null;
         }
         if (sim != null) {
             sim.close();
@@ -332,6 +340,8 @@ final class BoxRun implements AutoCloseable {
     /** The step just taken, in a free slot of the feed, handed over at submission; nothing where there is no feed. */
     private void keep() {
         if (keeper != null) {
+            double[] sun = SurfaceTechnique.sun();
+            caustics.run(sun[0], sun[1], sun[2], DISPERSION, null, 1);
             keeper.keep(System.nanoTime());
         }
     }

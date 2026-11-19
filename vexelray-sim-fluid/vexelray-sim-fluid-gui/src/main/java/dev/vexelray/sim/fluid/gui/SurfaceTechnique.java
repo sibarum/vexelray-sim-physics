@@ -76,13 +76,19 @@ public final class SurfaceTechnique implements RenderTechnique {
     /**
      * What a feed's slots hold, for the march to be built against: a grid of {@code nx × ny × nz} node masses, index
      * {@code (k·ny + j)·nx + i}, and the mass of a node of rest fluid, the surface being where the grid crosses half of
-     * it.
+     * it. With {@code light} above zero, each slot also holds the light the surface gathers on the pool's floor
+     * after the grid, {@code light × light} texels a colour ({@link Caustics}), which the lining shows.
      */
-    public record Grid(int nx, int ny, int nz, double restMass) {
+    public record Grid(int nx, int ny, int nz, double restMass, int light) {
+
+        /** A grid kept alone: the floor lit evenly. */
+        public Grid(int nx, int ny, int nz, double restMass) {
+            this(nx, ny, nz, restMass, 0);
+        }
 
         /** The words a step of this grid takes. */
         public int words() {
-            return nx * ny * nz;
+            return light > 0 ? Caustics.words(nx, ny, nz, light) : nx * ny * nz;
         }
     }
 
@@ -150,6 +156,14 @@ public final class SurfaceTechnique implements RenderTechnique {
         return scene.clipDepth().far();
     }
 
+    /**
+     * Toward the light the water is lit by when it has no {@link Surroundings}, unit length, {@code y} up: what the
+     * light on its floor is to be traced from ({@link Caustics#run}).
+     */
+    public static double[] sun() {
+        return WaterShading.sun();
+    }
+
     /** The sky the march draws against: what a view of it is cleared to. */
     public static Surface.Rgb sky() {
         return SdfScene.of(new Surface.Sphere(0, 0, 0, 1)).sky();
@@ -182,7 +196,8 @@ public final class SurfaceTechnique implements RenderTechnique {
      * Made on each call, which {@link #realize} does once; public so that a shader can be checked without a device.
      */
     public byte[] fragmentSpirv() {
-        return FluidField.fragmentSpirv(scene, grid.nx(), grid.ny(), grid.nz(), grid.restMass(), ISO, around);
+        return FluidField.fragmentSpirv(scene, grid.nx(), grid.ny(), grid.nz(), grid.restMass(), ISO, grid.light(),
+                around);
     }
 
     @Override

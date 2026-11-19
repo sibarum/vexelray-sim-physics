@@ -84,6 +84,15 @@ processor checks the threading rules at compile time.
   own and coloured by `FieldTechnique`. Either way a slot is handed over at submission and landed by the host once the
   GPU has reached it, and the frame that draws it waits for it inside the GPU. A new simulation brings a new feed
   (`Shown`); once the window draws it (`Showing`), the older ones are closed.
+- **The water is drawn in a pool, lit by the light its own surface gathers** (2026-11-19). `WaterShading` ends the
+  refracted ray where it leaves the grid's box inside the walls, on tiles, so the water's far faces are never seen
+  through. The light on the floor is traced forward from the sun, after each step and before it is kept, by
+  `Caustics` on the simulation's device: the surface's height column by column, smoothed 3 × 3, a lattice of 768²
+  photons bent at it bicubically, once for each of red, green and blue with water's own index for each (the spread
+  widened by a factor the demo sets, 10 by default), added into a 256² map with integer atomics. The map is kept after
+  the grid in the same feed slot, so the floor's light is always the drawn surface's own; the shader reads it at the
+  floor (`FluidField.light`). About 0.3 ms a step on the GPU (`CausticsTest`). A solid given to `Caustics.run`
+  shadows the photons, which the coupled demo uses for the box's shadow.
 - **Readbacks happen on the lane**, where waiting costs the world and not the window: the 2D picture and its
   diagnostics every world step, the 3D readings every sixth while the surface shows (every step while the flat
   picture does, which is why that view slows the world).

@@ -239,7 +239,7 @@ final class Screen implements AutoCloseable {
         TechniqueView view;
         if (s.kind() == Kind.SURFACE) {
             SurfaceTechnique march = new SurfaceTechnique(
-                    new SurfaceTechnique.Grid(s.nx(), s.ny(), s.nz(), s.restMass()), orbit);
+                    new SurfaceTechnique.Grid(s.nx(), s.ny(), s.nz(), s.restMass(), s.light()), orbit);
             Surface.Rgb sky = SurfaceTechnique.sky();
             view = TechniqueView.of(params, march).bind(march, SurfaceTechnique.GRID, s.feed())
                     .clear((float) sky.r(), (float) sky.g(), (float) sky.b(), 1f);

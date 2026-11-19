@@ -23,6 +23,7 @@ import dev.vexelray.sim.core.gui.Pick;
 import dev.vexelray.sim.fluid.gui.SurfaceTechnique;
 import dev.vexelray.sim.physics.demo.Messages.Act;
 import dev.vexelray.sim.physics.demo.Messages.Clock;
+import dev.vexelray.sim.physics.demo.Messages.Light;
 import dev.vexelray.sim.physics.demo.Messages.Press;
 import dev.vexelray.sim.physics.demo.Messages.Report;
 import dev.vexelray.sim.physics.demo.Messages.Shown;
@@ -54,6 +55,8 @@ final class Screen implements AutoCloseable {
 
     /** The densities offered, as a share of the water's. */
     static final List<Double> DENSITIES = List.of(0.25, 0.5, 0.75, 0.9);
+    /** How far the floor's light is bent apart by colour, as times water's own. */
+    static final List<Double> DISPERSIONS = List.of(1.0, 10.0, 20.0, 40.0);
     private static final double WATER = 1000;
 
     enum Line { TIME, HEIGHT, FORCE, SPEED, COST, PROBLEM, KEYS }
@@ -61,6 +64,7 @@ final class Screen implements AutoCloseable {
     private final Gui gui;
     private final Sender<Start> start;
     private final Sender<Clock> clock;
+    private final Sender<Light> light;
     private final Sender<Inspector.Values> told;
     private final Orbit orbit = new Orbit();
     private final Node canvas;
@@ -71,13 +75,15 @@ final class Screen implements AutoCloseable {
     private final Map<Line, Node> lines = new EnumMap<>(Line.class);
     private TechniqueView view;
     private double density = 0.5;
+    private double dispersion = Physics.DISPERSION;
     private boolean paused;
 
     Screen(Gui gui, Keymap keys, TitleBar titleBar, Sender<Start> start, Sender<Clock> clock,
-           Sender<Inspector.Values> told, Sender<Press> press) {
+           Sender<Light> light, Sender<Inspector.Values> told, Sender<Press> press) {
         this.gui = gui;
         this.start = start;
         this.clock = clock;
+        this.light = light;
         this.told = told;
         RigidTechnique.prepare(Shape.BOXES);
 
@@ -98,7 +104,9 @@ final class Screen implements AutoCloseable {
         gui.landmark("transport.pause", pause.node());
         Node transport = gui.row().width(Length.FILL).gap(DemoLook.GAP).children(reset.node(), pause.node());
         settings = new Inspector(gui).name("settings").add(new Pick<>("density", "Box", "Density", DENSITIES,
-                d -> String.format("%.2f of water", d)));
+                d -> String.format("%.2f of water", d)))
+                .add(new Pick<>("dispersion", "Light", "Colours parted", DISPERSIONS,
+                        d -> d == 1 ? "water's own" : String.format("%.0f × water's", d)));
 
         Node about = gui.text("A box let go above still water. The water and the box are two simulations that do not know "
                         + "each other; every millisecond the box tells the water where it is, and the water tells the box "
@@ -142,7 +150,7 @@ final class Screen implements AutoCloseable {
     /** The window is up, and the physics lane with it: the first start. */
     @Subscribe
     public void opened(WindowOpened m) {
-        told.send(new Inspector.Values(settings.address(), Map.of("density", density)));
+        told.send(new Inspector.Values(settings.address(), Map.of("density", density, "dispersion", dispersion)));
         clock.send(new Clock(false));
         start.send(new Start(density * WATER));
     }
@@ -170,12 +178,15 @@ final class Screen implements AutoCloseable {
         }
     }
 
-    /** The density, chosen: the box let go again at it. */
+    /** The density, chosen: the box let go again at it. Or how far the floor's light is parted by colour. */
     @Subscribe
     public void edited(Inspector.Edited e) {
         if (e.inspector().equals(settings.address()) && e.property().equals("density")) {
             density = (Double) e.value();
             start.send(new Start(density * WATER));
+        } else if (e.inspector().equals(settings.address()) && e.property().equals("dispersion")) {
+            dispersion = (Double) e.value();
+            light.send(new Light(dispersion));
         }
     }
 
@@ -194,7 +205,7 @@ final class Screen implements AutoCloseable {
         SurfaceTechnique.Surroundings around = new SurfaceTechnique.Surroundings(
                 RigidTechnique.surroundings(Shape.BOXES, "boxes", SurfaceTechnique.SURROUNDINGS_BINDING, 1, extent),
                 light[0], light[1], light[2]);
-        SurfaceTechnique water = new SurfaceTechnique(new SurfaceTechnique.Grid(s.nodes(), s.nodes(), s.nodes(), 1),
+        SurfaceTechnique water = new SurfaceTechnique(new SurfaceTechnique.Grid(s.nodes(), s.nodes(), s.nodes(), 1, s.light()),
                 orbit, RigidTechnique.FOCAL_LENGTH, around);
         box.depth(water.depthNear(), water.depthFar());
         Surface.Rgb sky = SurfaceTechnique.sky();

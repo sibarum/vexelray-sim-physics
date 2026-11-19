@@ -11,9 +11,8 @@ import dev.vexelray.shader.ShadingPoint;
 import java.util.List;
 
 /**
- * The simulation's water lit as water rather than as a blue solid: what the eye sees at a point of the surface is
- * the sky reflected in it, weighted by Fresnel, and the water behind it, coloured by how much of it the light came
- * through.
+ * The simulation's water lit as water in a pool: what the eye sees at a point of the surface is the sky reflected in
+ * it, weighted by Fresnel, and what lies behind it, through the water between.
  *
  * <h2>The parts</h2>
  *
@@ -22,13 +21,14 @@ import java.util.List;
  *       proportion Schlick's Fresnel gives a surface of index 1.33: about one part in fifty looking straight down,
  *       nearly all of it at a grazing angle. That is what makes the far side of a pool a mirror and the near side
  *       a window.</li>
- *   <li><b>The sun.</b> Two highlights from the key light, a tight one and a broad one. The grid's normals carry
- *       the particles' grain, and the tight lobe turns that into glints instead of the blotches a matte surface
- *       shows.</li>
- *   <li><b>The body.</b> The refracted ray is walked a short way into the water, reading {@code mass} as it goes,
- *       and Beer–Lambert absorption over that depth decides how much of the light from behind gets through and how
- *       much of the water's own scattered colour replaces it. Red is absorbed first, so a thin sheet or a splash is
- *       pale and clear and a deep pool is saturated blue.</li>
+ *   <li><b>The sun.</b> Two highlights from the key light, a tight one and a broad one.</li>
+ *   <li><b>The pool.</b> The grid's box, inside the fluid's walls, is lined with tiles: the refracted ray ends where
+ *       it leaves that box, so the water's far faces are never seen through, only the pool's floor and walls. The floor
+ *       is lit by the light the surface gathers onto it ({@link Caustics}), red, green and blue apart, when the grid's
+ *       feed carries it; the walls, and a floor without it, by the sun as a flat surface would let it through.</li>
+ *   <li><b>The body.</b> The refracted ray is walked to the tiles, reading {@code mass} as it goes, and Beer–Lambert
+ *       absorption over that depth decides how much of the light from behind gets through and how much of the water's
+ *       own scattered colour replaces it. Red is absorbed first, so a thin sheet is clear and a deep pool blue.</li>
  * </ul>
  *
  * <p>All of this is in linear light. The target the view draws into is UNORM and stores what it is given, so the
@@ -42,20 +42,21 @@ import java.util.List;
  * <h2>With surroundings</h2>
  *
  * <p>Given what another technique draws around the water ({@link SurfaceTechnique.Surroundings}), the two rays ask it
- * instead: the mirror shows what the reflected ray meets there, a body above the water or that picture's sky, and the
- * body shows what the refracted ray meets, a body under the water or the floor, through as much water as lies between
- * the surface and it. The walk into the water then reaches as far as that, not a fixed look, so a floor a long way
- * down is seen through all the water over it. The sun is that picture's light, so the glints are where its shading
- * says the light comes from. That picture's colours are display colours, decoded to linear to be mixed here.
+ * as well: the mirror shows what the reflected ray meets there, a body above the water or that picture's sky, and the
+ * body shows a body under the water where the refracted ray meets one before the tiles. The sun is that picture's
+ * light, so the glints, and the light on the floor, are where its shading says the light comes from. That picture's
+ * colours are display colours, decoded to linear to be mixed here.
  *
  * @param mass     {@code float mass(vec3)}, the grid sampler the field also calls; it must be in the module
+ * @param light    {@code vec3 light(vec3)}, the floor's light under a point ({@link FluidField#light}), or null for a
+ *                 floor lit evenly; it must be in the module
  * @param restMass the mass of a node of rest fluid
  * @param around   what the rays meet past the surface, or null
  */
-record WaterShading(Function mass, double restMass, int nx, int ny, int nz, SurfaceTechnique.Surroundings around)
-        implements Shading {
+record WaterShading(Function mass, Function light, double restMass, int nx, int ny, int nz,
+                    SurfaceTechnique.Surroundings around) implements Shading {
 
-    /** Samples into the water when the walk reaches what the refracted ray meets, and the farthest it reaches. */
+    /** Samples into the water on the walk to what the refracted ray meets, and the farthest it reaches. */
     private static final int REACH_SAMPLES = 16;
     private static final double REACH = 2.5;
 
@@ -64,12 +65,27 @@ record WaterShading(Function mass, double restMass, int nx, int ny, int nz, Surf
 
     /** Toward the sun: the key light the view has always had, so the water is lit from where it was. */
     private static final double[] SUN = normalise(0.575, 0.766, -0.287);
+    /** Toward the sun, unit length: a copy. */
+    static double[] sun() {
+        return SUN.clone();
+    }
+
     private static final double[] SUN_COLOUR = {3.2, 3.0, 2.7};
 
     private static final double[] ZENITH = {0.16, 0.27, 0.48};
     private static final double[] HORIZON = {0.62, 0.70, 0.78};
     private static final double[] GROUND = {0.035, 0.04, 0.05};
-    private static final double[] BACKDROP = {0.30, 0.36, 0.42};
+
+    /** The tiles, and the grout between them, in linear light; and tiles along each side of the floor. */
+    private static final double[] TILE = {0.42, 0.64, 0.70};
+    private static final double[] GROUT = {0.16, 0.22, 0.25};
+    private static final int TILES = 8;
+    /** The grout's share of a tile's width. */
+    private static final double GROUT_WIDTH = 0.07;
+
+    /** How much of the sun's light a tile gives back toward the eye, and the sky's light that reaches the tiles. */
+    private static final double DIFFUSE = 0.32;
+    private static final double[] AMBIENT = {0.05, 0.075, 0.09};
 
     /**
      * How much of the scene's colour deep water scatters back. Water scatters little, so a deep pool is dark and
@@ -84,27 +100,17 @@ record WaterShading(Function mass, double restMass, int nx, int ny, int nz, Surf
     private static final double ETA = 1.0 / 1.33;
 
     /**
-     * Absorption per world unit, red the most. The box is two units across, so a pool a quarter of it deep lets
-     * through a few percent of red and most of blue.
+     * Absorption per world unit, red the most, about as clear as a tank of water a few tens of centimetres deep looks:
+     * the floor and the walls are what tell the depth, and water that hid them would read as blue glass. The light on
+     * its way down to the floor ({@link Caustics}) is absorbed by the same.
      */
-    private static final double[] ABSORB = {7.0, 2.4, 1.1};
-
-    /**
-     * Absorption with surroundings: less than half as much, about as clear as a tank of water a few tens of centimetres
-     * deep looks. With nothing modelled behind the water, its colour is all that tells its depth; with a floor and a
-     * body behind it, seeing them is what does, and water that hid them would read as blue glass.
-     */
-    private static final double[] CLEAR_ABSORB = {3.0, 1.0, 0.45};
-
-    /** Samples into the water and the world length between them: a look about a third of the box deep. */
-    private static final int SAMPLES = 10;
-    private static final double SPACING = 0.065;
+    static final double[] CLEAR_ABSORB = {1.4, 0.45, 0.22};
 
     private static final double EXPOSURE = 1.1;
 
     @Override
     public String id() {
-        return "water(" + restMass + "," + nx + "," + ny + "," + nz
+        return "water(" + restMass + "," + nx + "," + ny + "," + nz + (light == null ? "" : ",lit")
                 + (around == null ? "" : "," + around.trace().name()) + ")";
     }
 
@@ -118,7 +124,9 @@ record WaterShading(Function mass, double restMass, int nx, int ny, int nz, Surf
         Expr n = b.bind("n", point.normal());
         Expr v = b.bind("v", point.view());
         Expr sun = around == null ? vec(SUN) : Ir.v3(around.sunX(), around.sunY(), around.sunZ());
-        double lift = LIFT * FluidField.cell(nx, ny, nz);
+        double sunUp = around == null ? SUN[1] : around.sunY();
+        double cell = FluidField.cell(nx, ny, nz);
+        double lift = LIFT * cell;
 
         Expr cosView = b.bind("cosView", Ir.clamp(Ir.dot(n, v), Ir.f(0), Ir.f(1)));
         Expr fresnel = b.bind("fresnel",
@@ -138,28 +146,63 @@ record WaterShading(Function mass, double restMass, int nx, int ny, int nz, Surf
         Expr facing = Ir.call(MathFn.SMOOTHSTEP, Ir.F32, Ir.f(0), Ir.f(0.1), Ir.dot(n, sun));
         Expr glint = b.bind("glint", Ir.mul(Ir.mul(lobes, facing), fresnelAt(Ir.dot(v, half))));
 
-        // How much water is behind the surface along the refracted ray, in world units of rest fluid.
+        // Into the water, to the tiles: where the ray leaves the lined box, the nearest of its three far planes.
         Expr into = b.bind("into", Ir.call(MathFn.REFRACT, Ir.V3, Ir.neg(v), n, Ir.f(ETA)));
-        // Without surroundings, a fixed look a third of the box deep; with them, as far as what the ray meets.
-        Expr seen = around == null ? null : b.bind("seen", new Expr.Call(around.trace(), List.of(
-                Ir.sub(start, Ir.scale(n, Ir.f(lift))), into)));
-        int samples = around == null ? SAMPLES : REACH_SAMPLES;
-        Expr spacing = around == null ? Ir.f(SPACING)
-                : b.bind("spacing", Ir.div(Ir.min(Ir.w(seen), Ir.f(REACH)), Ir.f(REACH_SAMPLES)));
+        Expr under = b.bind("under", Ir.sub(start, Ir.scale(n, Ir.f(lift))));
+        double[] inner = {(nx - 1) * cell / 2 - Caustics.LINING * cell, (ny - 1) * cell / 2 - Caustics.LINING * cell,
+                (nz - 1) * cell / 2 - Caustics.LINING * cell};
+        Expr ahead = b.bind("ahead", Ir.step(Ir.zero(Ir.V3), into));
+        Expr toward = b.bind("toward", Ir.sub(Ir.scale(ahead, Ir.f(2)), splat(1)));
+        Expr wall = b.bind("wall", Ir.mul(vec(inner), toward));
+        Expr away = b.bind("away", Ir.div(Ir.sub(wall, under), Ir.add(into, Ir.scale(toward, Ir.f(1e-6)))));
+        Expr tileAt = b.bind("tileAt", Ir.max(Ir.min(Ir.x(away), Ir.min(Ir.y(away), Ir.z(away))), Ir.f(0)));
+        Expr tiled = b.bind("tiled", Ir.add(under, Ir.scale(into, tileAt)));
+        // Which plane: the floor (or the top), else the nearer of the walls; and its normal, facing the water.
+        Expr onFloor = b.bind("onFloor", Ir.step(Ir.y(away), Ir.min(Ir.x(away), Ir.z(away))));
+        Expr onX = b.bind("onX", Ir.mul(Ir.sub(Ir.f(1), onFloor), Ir.step(Ir.x(away), Ir.z(away))));
+        Expr onZ = Ir.mul(Ir.sub(Ir.f(1), onFloor), Ir.sub(Ir.f(1), onX));
+        Expr facingIn = b.bind("facingIn", Ir.mul(Ir.v3(onX, onFloor, onZ), Ir.neg(toward)));
+
+        // The tiles: a grid of TILES along the floor's side, grout wherever a line of it crosses the plane.
+        double tile = 2 * inner[0] / TILES;
+        Expr across = Ir.call(MathFn.FRACT, Ir.V3, Ir.scale(Ir.add(tiled, vec(inner)), Ir.f(1 / tile)));
+        Expr edge = Ir.scale(Ir.abs(Ir.sub(across, splat(0.5))), Ir.f(2));
+        Expr lines = Ir.mul(Ir.call(MathFn.SMOOTHSTEP, Ir.V3, splat(1 - 2 * GROUT_WIDTH), splat(1 - GROUT_WIDTH),
+                edge), Ir.sub(splat(1), Ir.abs(facingIn)));
+        Expr grout = b.bind("grout", Ir.max(Ir.x(lines), Ir.max(Ir.y(lines), Ir.z(lines))));
+        Expr albedo = Ir.mix(vec(TILE), vec(GROUT), Ir.broadcast(grout, Ir.V3));
+
+        // The light on them, against the open sun's on a floor: the floor's from the map, or what a flat surface lets
+        // through; the walls', the sun as a flat surface bends it, on the walls that face it, through about half the
+        // pool's depth of water.
+        Expr bent = b.bind("bent", Ir.call(MathFn.REFRACT, Ir.V3, Ir.neg(sun), Ir.v3(0, 1, 0), Ir.f(ETA)));
+        Expr through = b.bind("through", Expr.MathCall.exp(Ir.neg(Ir.scale(vec(CLEAR_ABSORB), Ir.f(inner[1])))));
+        Expr floorLight = light != null ? new Expr.Call(light, List.of(tiled)) : Ir.scale(through, Ir.f(1 - F0));
+        Expr wallLight = Ir.scale(through, Ir.mul(Ir.f((1 - F0) / Math.max(sunUp, 0.05)),
+                Ir.max(Ir.dot(facingIn, Ir.neg(bent)), Ir.f(0))));
+        Expr sunOn = Ir.scale(Ir.mix(wallLight, floorLight, Ir.broadcast(onFloor, Ir.V3)), Ir.f(sunUp));
+        Expr tiles = b.bind("tiles", Ir.mul(albedo, Ir.add(Ir.mul(Ir.scale(vec(SUN_COLOUR), Ir.f(DIFFUSE)), sunOn),
+                vec(AMBIENT))));
+
+        // With surroundings, a body under the water nearer than the tiles is what shows instead.
+        Expr seen = around == null ? null : b.bind("seen", new Expr.Call(around.trace(), List.of(under, into)));
+        Expr reach = around == null ? tileAt : b.bind("reach", Ir.min(Ir.w(seen), tileAt));
+        Expr behind = around == null ? tiles
+                : Ir.mix(tiles, linear(Ir.xyz(seen)), Ir.broadcast(
+                        Ir.step(Ir.w(seen), Ir.sub(tileAt, Ir.f(lift))), Ir.V3));
+
+        // How much water is between, in world units of rest fluid.
+        Expr spacing = b.bind("spacing", Ir.div(Ir.min(reach, Ir.f(REACH)), Ir.f(REACH_SAMPLES)));
         Expr depth = Ir.f(0);
-        for (int k = 0; k < samples; k++) {
+        for (int k = 0; k < REACH_SAMPLES; k++) {
             Expr at = Ir.add(start, Ir.scale(into, Ir.mul(spacing, Ir.f(k + 0.5))));
             depth = Ir.add(depth, b.bind("fill", fill(at)));
         }
         Expr thickness = b.bind("thickness", Ir.mul(depth, spacing));
-        Expr absorb = vec(around == null ? ABSORB : CLEAR_ABSORB);
-        Expr transmitted = b.bind("transmitted", Expr.MathCall.exp(Ir.neg(Ir.scale(absorb, thickness))));
+        Expr transmitted = b.bind("transmitted",
+                Expr.MathCall.exp(Ir.neg(Ir.scale(vec(CLEAR_ABSORB), thickness))));
 
         // What the water lets through from behind it, and the colour it scatters back in place of what it took.
-        // Behind is a lit backdrop rather than the sky: there is nothing modelled under the water, and the dark
-        // ground a downward ray would read makes a thin sheet black where it ought to be clearest.
-        Expr behind = around != null ? linear(Ir.xyz(seen))
-                : Ir.mix(vec(BACKDROP), vec(HORIZON), Ir.broadcast(Ir.clamp(Ir.y(into), Ir.f(0), Ir.f(1)), Ir.V3));
         Expr scatter = Ir.scale(pow(point.albedo(), Ir.broadcast(Ir.f(2.2), Ir.V3)), Ir.f(SCATTER));
         Expr wrap = Ir.clamp(Ir.div(Ir.add(Ir.dot(n, sun), Ir.f(0.4)), Ir.f(1.4)), Ir.f(0), Ir.f(1));
         Expr lightIn = Ir.add(Ir.mul(wrap, Ir.f(0.9)), Ir.f(0.25));

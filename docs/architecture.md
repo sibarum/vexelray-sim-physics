@@ -92,3 +92,10 @@ floor and the box under the water, through the water it crosses on the way, whic
 measures as far as what the ray meets. The glints come from the box picture's light. Neither simulation's module
 takes the other: the fluid declares what it calls and where it reads, the rigid bodies offer the function, and the
 demo hands one to the other. `SeenThroughWaterTest` (vexelray-sim-physics-gui) has spirv-val check the two together.
+
+**The water in a pool, lit by its surface** (2026-11-19). The water's refracted ray now ends on a tiled lining at the
+grid's box, unless the box's picture meets something nearer, and the floor is lit by vexelray-sim-fluid's `Caustics`:
+light traced from the sun through each step's surface, kept with that step's grid (see vexelray-sim-fluid's
+architecture). The coupling's part is the shadow: the physics lane hands the box's `Solid` (sim-core's contract) to
+`Caustics.run` with the box picture's light, so the photons the box stands in front of never reach the floor. The panel's
+"Colours parted" (`Messages.Light`) sets how far red and blue part, from water's own to forty times it.

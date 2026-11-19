@@ -8,6 +8,17 @@ cannot be fixed from here at all.
 
 ## Next
 
+- [ ] **What the pool and its light (2026-11-19) left.** `WaterShading` lines the grid's box with tiles and lights the
+      floor from `Caustics`, traced from the sun through each step's surface. Left:
+      - **Only the floor has the traced light.** The walls are lit as a flat surface would let the sun through. Photons
+        that reach a wall before the floor are dropped; landing them in a map per wall would light the walls the same way.
+      - **The surface is a height a column**, the topmost crossing of half of rest: an overhang, a plunging front or a
+        drop above the water takes its column's light from the wrong place. Right for a pool and a floating box, not for
+        the dam break's front.
+      - **The light is blurred by the 256² map**, about 4 mm a texel on a metre's tank, and its lines by the 3 × 3
+        smoothing of the height; ripples shorter than about three nodes do not focus. The pattern is that of the waves
+        the grid has, which at 40³ are a few centimetres and longer.
+
 - [ ] **What the 0.2 port (2026-11-17) left.** The demo runs on 0.2 as the rigid one does: `Physics` a component lent
       the compute queue and `Feeds`, each picture kept in a device-written feed (`FeedKeeper`), `SurfaceTechnique` and
       `FieldTechnique` drawing them, `Screen` a `@View`, the world's clock the lane's own. Left:

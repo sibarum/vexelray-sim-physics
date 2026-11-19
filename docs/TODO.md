@@ -36,15 +36,19 @@
       - **The sky is the box picture's, a dark grey**, so the mirror the water is at a grazing angle is a dim one. A sky
         with a gradient and a sun in it, in `Picture.background`, would give the reflections something to show, and the
         rigid demo the same sky.
-      - **No shadows.** The box shades neither the water nor the floor under it, and the water does not darken the box's
-        sides under its surface. One ray toward the light against the same trace would do both.
-      - **No caustics** on the floor or the box: light bent by the surface and gathered into a texture the floor reads.
+      - **The box shadows only the floor** (through `Caustics`): not the water's surface, and the water does not darken
+        the box's sides under it. One ray toward the light against the same trace would do both.
+      - **The box receives no caustics**: its sides under the water are lit by the box picture's light as though the
+        water were not there. Its faces would need photons landing on them, as the floor's do.
       - **The surface's normals carry the 40³ grid's grain**, which the refracted floor shows as a wobble finer than the
-        waves. Sampling the grid tricubically, or blurring the mass once before the march, would smooth it.
+        waves, and which the floor's light shows too, as a faint pattern on still water that changes every step.
+        Sampling the grid tricubically, or blurring the mass once before both the march and `Caustics`, would smooth
+        both alike.
       - **One bend.** The refracted ray is not bent again where it leaves the water (a thin sheet, a wall seen from
         outside), and is never reflected back inside it.
       - **The water's absorption is per unit of the march, not per metre**: `CLEAR_ABSORB` is tuned by eye for a tank
-        a metre across, and a larger tank would look as clear as this one.
+        a metre across, and a larger tank would look as clear as this one. `Caustics` takes it per node from the same
+        constant.
 - [ ] **Static SDF geometry both simulations meet**, such as an endless tunnel system: a tiled layout (3D Truchet
       tiles or a gyroid) carved with fractal detail (a Menger sponge, inversion fractals, layered noise).
 - [ ] **A body that holds fluid**, such as a potion bottle carried and swung: a closed patch of fluid (prop scale)

@@ -86,12 +86,13 @@ final class Messages {
     static final Topic<Shown> SHOWN_TOPIC = Topic.edge(Shown.class);
 
     /**
-     * A new feed: a surface's grid of {@code nx × ny × nz} node masses, rest fluid {@code restMass} a node; or a flat
+     * A new feed: a surface's grid of {@code nx × ny × nz} node masses, rest fluid {@code restMass} a node, with the
+     * light on its floor after it, {@code light} texels a side ({@code Caustics}); or a flat
      * picture's planes, {@code nx × ny}.
      *
      * @param id counts up from one, each kind on its own: a newer one is shown in place of an older
      */
-    record Shown(Kind kind, long id, Feed feed, int nx, int ny, int nz, double restMass) {
+    record Shown(Kind kind, long id, Feed feed, int nx, int ny, int nz, double restMass, int light) {
     }
 
     /** The window draws feed {@code id} of {@code kind} now: the older ones of that kind may go. An edge. */

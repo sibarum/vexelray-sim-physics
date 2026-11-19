@@ -302,7 +302,7 @@ public final class Physics implements AutoCloseable {
         if (g != null && g.id() != surfaceShown) {
             surfaceShown = g.id();
             shown.send(new Shown(Kind.SURFACE, g.id(), g.feed(), g.grid().nx(), g.grid().ny(), g.grid().nz(),
-                    g.grid().restMass()));
+                    g.grid().restMass(), g.grid().light()));
         }
     }
 
@@ -348,7 +348,7 @@ public final class Physics implements AutoCloseable {
             flatNy = o.ny();
             flatId++;
             flatFeeds.put(flatId, feed);
-            shown.send(new Shown(Kind.FLAT, flatId, feed, o.nx(), o.ny(), 1, 0));
+            shown.send(new Shown(Kind.FLAT, flatId, feed, o.nx(), o.ny(), 1, 0, 0));
         }
         float[][] s = o.state();
         flatKeeper.take(FieldTechnique.pack(s[0], s[1], s[2], s[3], s[4], o.nx(), o.ny()));

@@ -18,6 +18,15 @@ final class Messages {
     record Start(double density) {
     }
 
+    /**
+     * How the light on the pool's floor is bent apart by colour: {@code dispersion} times water's own, which at this
+     * depth parts the colours by less than a millimetre. A sample.
+     */
+    static final Topic<Light> LIGHT_TOPIC = Topic.state(Light.class);
+
+    record Light(double dispersion) {
+    }
+
     /** Whether the world is held. A sample. */
     static final Topic<Clock> CLOCK_TOPIC = Topic.state(Clock.class);
 
@@ -32,11 +41,11 @@ final class Messages {
 
     /**
      * Where the picture is kept, once: the water's grid of node masses in {@code water}, {@code nodes} along each side
-     * of a box {@code width} metres across, and the box's step in {@code box}. An edge.
+     * of a box {@code width} metres across, with the light on its floor after it, {@code light} texels a side, and the box's step in {@code box}. An edge.
      */
     static final Topic<Shown> SHOWN_TOPIC = Topic.edge(Shown.class);
 
-    record Shown(Feed water, Feed box, int nodes, double width) {
+    record Shown(Feed water, Feed box, int nodes, int light, double width) {
     }
 
     /** The readings, the newest only. A sample. */

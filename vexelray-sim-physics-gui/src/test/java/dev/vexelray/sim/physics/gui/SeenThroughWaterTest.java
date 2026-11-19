@@ -23,7 +23,7 @@ class SeenThroughWaterTest {
         assumeTrue(tools.isAvailable(), "native SPIR-V tools not bundled for this platform");
         double[] extent = {0.8, 0.8, 0.8};
         double[] light = RigidTechnique.light();
-        SurfaceTechnique water = new SurfaceTechnique(new SurfaceTechnique.Grid(40, 40, 40, 1), new Orbit(),
+        SurfaceTechnique water = new SurfaceTechnique(new SurfaceTechnique.Grid(40, 40, 40, 1, 256), new Orbit(),
                 RigidTechnique.FOCAL_LENGTH, new SurfaceTechnique.Surroundings(
                         RigidTechnique.surroundings(Shape.BOXES, "boxes", SurfaceTechnique.SURROUNDINGS_BINDING, 1,
                                 extent), light[0], light[1], light[2]));
