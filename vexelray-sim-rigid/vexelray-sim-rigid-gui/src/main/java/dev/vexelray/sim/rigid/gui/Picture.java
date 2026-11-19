@@ -62,7 +62,7 @@ final class Picture {
     /** The deepest clip depth a drawn fragment writes: one below the far plane, as vexelray's {@code ClipDepth} has it. */
     static final float DEEPEST_DRAWN = Math.nextDown(1.0f);
     /** A ray's distance at or past this met nothing: the sky. */
-    private static final float NOTHING = 1e29f;
+    static final float NOTHING = 1e29f;
 
     static final int PUSH_BYTES = MEMBERS.length * Float.BYTES;
 
@@ -76,7 +76,7 @@ final class Picture {
     /** The floor's checker, in metres. */
     private static final double CHECKER = 0.05;
     /** From the light's side. Normalised by hand: (0.35, 0.85, 0.4) / |…|. */
-    private static final double[] LIGHT = normalise(0.35, 0.85, 0.4);
+    static final double[] LIGHT = normalise(0.35, 0.85, 0.4);
 
     private static final double[] SKY_LOW = {0.16, 0.17, 0.19};
     private static final double[] SKY_HIGH = {0.05, 0.06, 0.08};
@@ -112,6 +112,25 @@ final class Picture {
             for (int a = 0; a < 3; a++) {
                 d[a] = b.let("d", add(pushed(PUSH, 9 + a), add(mul(pushed(PUSH, 3 + a), v(px)),
                         mul(pushed(PUSH, 6 + a), v(py)))));
+            }
+            LocalVar inverse = b.let("inverse", div(f(1), sqrt(dot(d, d))));
+            for (int a = 0; a < 3; a++) {
+                b.set(d[a], mul(v(d[a]), v(inverse)));
+            }
+        }
+
+        /**
+         * A ray given rather than the pixel's: from {@code from} along {@code along} (normalised here), in metres, with
+         * the picture's numbers fixed instead of pushed. For another shader that asks what a ray of its own meets.
+         */
+        Frame(Body b, Expr[] from, Expr[] along, double alpha, int count, double sx, double sz) {
+            eye = new LocalVar[] {b.let("ex", from[0]), b.let("ey", from[1]), b.let("ez", from[2])};
+            this.alpha = b.let("alpha", f(alpha));
+            this.count = b.let("count", Body.i(count));
+            this.sx = b.let("sx", f(sx));
+            this.sz = b.let("sz", f(sz));
+            for (int a = 0; a < 3; a++) {
+                d[a] = b.let("d", along[a]);
             }
             LocalVar inverse = b.let("inverse", div(f(1), sqrt(dot(d, d))));
             for (int a = 0; a < 3; a++) {

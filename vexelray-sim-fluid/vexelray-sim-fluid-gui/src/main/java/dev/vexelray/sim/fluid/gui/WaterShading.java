@@ -39,10 +39,28 @@ import java.util.List;
  * bindings, and no loop. Each sample is one call to {@code mass} — eight loads — at the hit point only, which beside
  * a march of hundreds of field calls a pixel costs nothing measurable.
  *
+ * <h2>With surroundings</h2>
+ *
+ * <p>Given what another technique draws around the water ({@link SurfaceTechnique.Surroundings}), the two rays ask it
+ * instead: the mirror shows what the reflected ray meets there, a body above the water or that picture's sky, and the
+ * body shows what the refracted ray meets, a body under the water or the floor, through as much water as lies between
+ * the surface and it. The walk into the water then reaches as far as that, not a fixed look, so a floor a long way
+ * down is seen through all the water over it. The sun is that picture's light, so the glints are where its shading
+ * says the light comes from. That picture's colours are display colours, decoded to linear to be mixed here.
+ *
  * @param mass     {@code float mass(vec3)}, the grid sampler the field also calls; it must be in the module
  * @param restMass the mass of a node of rest fluid
+ * @param around   what the rays meet past the surface, or null
  */
-record WaterShading(Function mass, double restMass, int nx, int ny, int nz) implements Shading {
+record WaterShading(Function mass, double restMass, int nx, int ny, int nz, SurfaceTechnique.Surroundings around)
+        implements Shading {
+
+    /** Samples into the water when the walk reaches what the refracted ray meets, and the farthest it reaches. */
+    private static final int REACH_SAMPLES = 16;
+    private static final double REACH = 2.5;
+
+    /** How far off the surface, in nodes, a ray to the surroundings starts, so it does not meet the water it left. */
+    private static final double LIFT = 0.5;
 
     /** Toward the sun: the key light the view has always had, so the water is lit from where it was. */
     private static final double[] SUN = normalise(0.575, 0.766, -0.287);
@@ -71,6 +89,13 @@ record WaterShading(Function mass, double restMass, int nx, int ny, int nz) impl
      */
     private static final double[] ABSORB = {7.0, 2.4, 1.1};
 
+    /**
+     * Absorption with surroundings: less than half as much, about as clear as a tank of water a few tens of centimetres
+     * deep looks. With nothing modelled behind the water, its colour is all that tells its depth; with a floor and a
+     * body behind it, seeing them is what does, and water that hid them would read as blue glass.
+     */
+    private static final double[] CLEAR_ABSORB = {3.0, 1.0, 0.45};
+
     /** Samples into the water and the world length between them: a look about a third of the box deep. */
     private static final int SAMPLES = 10;
     private static final double SPACING = 0.065;
@@ -79,7 +104,8 @@ record WaterShading(Function mass, double restMass, int nx, int ny, int nz) impl
 
     @Override
     public String id() {
-        return "water(" + restMass + "," + nx + "," + ny + "," + nz + ")";
+        return "water(" + restMass + "," + nx + "," + ny + "," + nz
+                + (around == null ? "" : "," + around.trace().name()) + ")";
     }
 
     @Override
@@ -91,7 +117,8 @@ record WaterShading(Function mass, double restMass, int nx, int ny, int nz) impl
     public Expr shade(ShadingPoint point, Bindings b) {
         Expr n = b.bind("n", point.normal());
         Expr v = b.bind("v", point.view());
-        Expr sun = vec(SUN);
+        Expr sun = around == null ? vec(SUN) : Ir.v3(around.sunX(), around.sunY(), around.sunZ());
+        double lift = LIFT * FluidField.cell(nx, ny, nz);
 
         Expr cosView = b.bind("cosView", Ir.clamp(Ir.dot(n, v), Ir.f(0), Ir.f(1)));
         Expr fresnel = b.bind("fresnel",
@@ -99,7 +126,10 @@ record WaterShading(Function mass, double restMass, int nx, int ny, int nz) impl
 
         // The sky in the mirror.
         Expr reflected = b.bind("reflected", Ir.call(MathFn.REFLECT, Ir.V3, Ir.neg(v), n));
-        Expr mirror = b.bind("mirror", sky(reflected));
+        Expr start = b.bind("start", point.position());
+        Expr mirror = b.bind("mirror", around == null ? sky(reflected)
+                : linear(Ir.xyz(new Expr.Call(around.trace(), List.of(
+                        Ir.add(start, Ir.scale(n, Ir.f(lift))), reflected)))));
 
         // The sun, twice: a tight lobe for the glints and a broad one for the sheen around them.
         Expr half = b.bind("halfway", Expr.MathCall.normalize(Ir.add(sun, v)));
@@ -110,19 +140,26 @@ record WaterShading(Function mass, double restMass, int nx, int ny, int nz) impl
 
         // How much water is behind the surface along the refracted ray, in world units of rest fluid.
         Expr into = b.bind("into", Ir.call(MathFn.REFRACT, Ir.V3, Ir.neg(v), n, Ir.f(ETA)));
-        Expr start = b.bind("start", point.position());
+        // Without surroundings, a fixed look a third of the box deep; with them, as far as what the ray meets.
+        Expr seen = around == null ? null : b.bind("seen", new Expr.Call(around.trace(), List.of(
+                Ir.sub(start, Ir.scale(n, Ir.f(lift))), into)));
+        int samples = around == null ? SAMPLES : REACH_SAMPLES;
+        Expr spacing = around == null ? Ir.f(SPACING)
+                : b.bind("spacing", Ir.div(Ir.min(Ir.w(seen), Ir.f(REACH)), Ir.f(REACH_SAMPLES)));
         Expr depth = Ir.f(0);
-        for (int k = 0; k < SAMPLES; k++) {
-            Expr at = Ir.add(start, Ir.scale(into, Ir.f((k + 0.5) * SPACING)));
+        for (int k = 0; k < samples; k++) {
+            Expr at = Ir.add(start, Ir.scale(into, Ir.mul(spacing, Ir.f(k + 0.5))));
             depth = Ir.add(depth, b.bind("fill", fill(at)));
         }
-        Expr thickness = b.bind("thickness", Ir.mul(depth, Ir.f(SPACING)));
-        Expr transmitted = b.bind("transmitted", Expr.MathCall.exp(Ir.neg(Ir.scale(vec(ABSORB), thickness))));
+        Expr thickness = b.bind("thickness", Ir.mul(depth, spacing));
+        Expr absorb = vec(around == null ? ABSORB : CLEAR_ABSORB);
+        Expr transmitted = b.bind("transmitted", Expr.MathCall.exp(Ir.neg(Ir.scale(absorb, thickness))));
 
         // What the water lets through from behind it, and the colour it scatters back in place of what it took.
         // Behind is a lit backdrop rather than the sky: there is nothing modelled under the water, and the dark
         // ground a downward ray would read makes a thin sheet black where it ought to be clearest.
-        Expr behind = Ir.mix(vec(BACKDROP), vec(HORIZON), Ir.broadcast(Ir.clamp(Ir.y(into), Ir.f(0), Ir.f(1)), Ir.V3));
+        Expr behind = around != null ? linear(Ir.xyz(seen))
+                : Ir.mix(vec(BACKDROP), vec(HORIZON), Ir.broadcast(Ir.clamp(Ir.y(into), Ir.f(0), Ir.f(1)), Ir.V3));
         Expr scatter = Ir.scale(pow(point.albedo(), Ir.broadcast(Ir.f(2.2), Ir.V3)), Ir.f(SCATTER));
         Expr wrap = Ir.clamp(Ir.div(Ir.add(Ir.dot(n, sun), Ir.f(0.4)), Ir.f(1.4)), Ir.f(0), Ir.f(1));
         Expr lightIn = Ir.add(Ir.mul(wrap, Ir.f(0.9)), Ir.f(0.25));
@@ -155,6 +192,11 @@ record WaterShading(Function mass, double restMass, int nx, int ny, int nz) impl
         Expr above = Ir.mix(vec(HORIZON), vec(ZENITH), Ir.broadcast(height, Ir.V3));
         Expr overGround = Ir.call(MathFn.SMOOTHSTEP, Ir.F32, Ir.f(-0.12), Ir.f(0.02), up);
         return Ir.mix(vec(GROUND), above, Ir.broadcast(overGround, Ir.V3));
+    }
+
+    /** A display colour, as another technique draws it, to linear light. */
+    private static Expr linear(Expr colour) {
+        return pow(Ir.max(colour, splat(0)), splat(2.2));
     }
 
     private static Expr fresnelAt(Expr cosine) {

@@ -1,5 +1,6 @@
 package dev.vexelray.sim.rigid.gui;
 
+import dev.supirvast.vastir.core.Function;
 import dev.supirvast.vastir.tools.Fullscreen;
 import dev.supirvast.vulkan.Vk;
 import dev.supirvast.vulkan.VulkanDevice;
@@ -99,6 +100,33 @@ public final class RigidTechnique implements RenderTechnique {
         this.depthA = far / (far - near);
         this.depthB = far * near / (far - near);
         return this;
+    }
+
+    /**
+     * What a ray of another shader meets in this picture, for a shader that bends rays through something drawn over it,
+     * such as a fluid's surface reflecting and refracting: {@code vec4 name(vec3 from, vec3 along)}, giving the colour
+     * the picture would show along that ray (the bodies, the floor or the sky, lit as here) and how far along it that
+     * is, or at least {@code 1e20} for the sky. The ray and the distance are in the orbit's units, in which the box's
+     * longest side is two across and centred on the origin: the frame a fluid's march of the same box works in.
+     *
+     * <p>It reads the bodies from a storage buffer at {@code binding} of set 0, which the host fills from the same feed
+     * as this technique's {@link #SHOWN}. It shows each body where its step started, as a view whose {@link #ALPHA} stays
+     * zero does. Boxes only.
+     *
+     * @param extent the box, {@code sx, sy, sz}, in metres
+     */
+    public static Function surroundings(Shape shape, String name, int binding, int bodies, double[] extent) {
+        if (shape != Shape.BOXES) {
+            throw new IllegalArgumentException("only boxes are traced for another shader, not " + shape);
+        }
+        double unit = Math.max(extent[0], Math.max(extent[1], extent[2])) / 2;
+        return BoxShader.surroundings(name, binding, bodies, extent, unit,
+                new double[] {extent[0] / 2, extent[1] / 2, extent[2] / 2});
+    }
+
+    /** Toward the light the picture is lit from, unit length: what a shader drawn over it lights by too. */
+    public static double[] light() {
+        return Picture.LIGHT.clone();
     }
 
     @Override

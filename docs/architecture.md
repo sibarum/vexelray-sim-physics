@@ -81,3 +81,14 @@ technique draws first (sky, floor, box), the water's march second. Both draw thr
 across. Both use one depth convention: the box's ray tracer writes the march's `ClipDepth` from its own hit distance
 (`RigidTechnique.depth`). So the water hides what is under it and the box shows above it, per pixel, with nothing
 composited by hand.
+
+**The water sees the box's picture** (2026-11-19). The water's own shading already mirrored a sky by Fresnel, glinted
+in the sun and dimmed what was behind it by Beer–Lambert absorption; what it reflected and showed through was a sky
+and a backdrop of its own. In the coupled demo its two rays trace the box's picture instead
+(`SurfaceTechnique.Surroundings`): `RigidTechnique.surroundings` makes the box's ray tracer a function another shader
+can call, `vec4 trace(vec3 from, vec3 along)`, in the orbit's units, reading the box's feed at a second binding of the
+water's technique. The reflected ray shows the box above the water and that picture's sky; the refracted ray shows the
+floor and the box under the water, through the water it crosses on the way, which the walk into the water now
+measures as far as what the ray meets. The glints come from the box picture's light. Neither simulation's module
+takes the other: the fluid declares what it calls and where it reads, the rigid bodies offer the function, and the
+demo hands one to the other. `SeenThroughWaterTest` (vexelray-sim-physics-gui) has spirv-val check the two together.

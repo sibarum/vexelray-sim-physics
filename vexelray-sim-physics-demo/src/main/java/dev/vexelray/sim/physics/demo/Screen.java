@@ -188,13 +188,20 @@ final class Screen implements AutoCloseable {
         TechniqueView.Params params = new TechniqueView.Params();
         double[] extent = {s.width(), s.width(), s.width()};
         RigidTechnique box = new RigidTechnique(Shape.BOXES, 1, extent, orbit, params);
+        // The water's reflected and refracted rays trace the box's picture, read from the box's feed as that picture
+        // reads it, and are lit by its light.
+        double[] light = RigidTechnique.light();
+        SurfaceTechnique.Surroundings around = new SurfaceTechnique.Surroundings(
+                RigidTechnique.surroundings(Shape.BOXES, "boxes", SurfaceTechnique.SURROUNDINGS_BINDING, 1, extent),
+                light[0], light[1], light[2]);
         SurfaceTechnique water = new SurfaceTechnique(new SurfaceTechnique.Grid(s.nodes(), s.nodes(), s.nodes(), 1),
-                orbit, RigidTechnique.FOCAL_LENGTH);
+                orbit, RigidTechnique.FOCAL_LENGTH, around);
         box.depth(water.depthNear(), water.depthFar());
         Surface.Rgb sky = SurfaceTechnique.sky();
         TechniqueView made = TechniqueView.of(params, box, water)
                 .bind(box, RigidTechnique.SHOWN, s.box())
                 .bind(water, SurfaceTechnique.GRID, s.water())
+                .bind(water, SurfaceTechnique.SURROUNDINGS, s.box())
                 .depth(true)
                 .clear((float) sky.r(), (float) sky.g(), (float) sky.b(), 1f);
         canvas.arrange(new TechniquePane(gui, made).node());

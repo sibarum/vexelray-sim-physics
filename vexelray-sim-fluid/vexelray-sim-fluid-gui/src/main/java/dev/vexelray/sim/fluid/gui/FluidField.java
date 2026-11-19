@@ -75,12 +75,14 @@ final class FluidField {
      *                 their density times a cell's volume
      * @param iso      the fraction of {@code restMass} where the surface is; one half is where the interface of a
      *                 smoothed step sits
+     * @param around   what the water's reflected and refracted rays meet past it, or null for the sky and a backdrop
      */
-    static byte[] fragmentSpirv(SdfScene scene, int nx, int ny, int nz, double restMass, double iso) {
+    static byte[] fragmentSpirv(SdfScene scene, int nx, int ny, int nz, double restMass, double iso,
+                                SurfaceTechnique.Surroundings around) {
         Function mass = mass(nx, ny, nz);
-        SdfScene lit = scene.withShading(new WaterShading(mass, restMass, nx, ny, nz));
+        SdfScene lit = scene.withShading(new WaterShading(mass, restMass, nx, ny, nz, around));
         return SdfComposer.fragmentSpirv(lit, sdf(SdfComposer.SDF_FUNCTION, mass, nx, ny, nz, restMass, iso), null,
-                List.of(mass));
+                around == null ? List.of(mass) : List.of(mass, around.trace()));
     }
 
     /** The vertex stage that pairs with {@link #fragmentSpirv}: the fullscreen triangle that writes {@code vUv}. */

@@ -3,13 +3,21 @@ package dev.vexelray.sim.rigid.gui;
 import dev.supirvast.vastir.build.Body;
 import dev.supirvast.vastir.core.Buffer;
 import dev.supirvast.vastir.core.Expr;
+import dev.supirvast.vastir.core.Function;
 import dev.supirvast.vastir.core.LocalVar;
+import dev.supirvast.vastir.core.Region;
+import dev.supirvast.vastir.core.Statement;
+import dev.supirvast.vastir.type.Type;
 import dev.vexelray.sim.rigid.box.Boxes;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import static dev.supirvast.vastir.build.Body.F32;
 import static dev.supirvast.vastir.build.Body.abs;
 import static dev.supirvast.vastir.build.Body.add;
 import static dev.supirvast.vastir.build.Body.and;
+import static dev.supirvast.vastir.build.Body.component;
 import static dev.supirvast.vastir.build.Body.div;
 import static dev.supirvast.vastir.build.Body.f;
 import static dev.supirvast.vastir.build.Body.gt;
@@ -69,6 +77,36 @@ final class BoxShader {
     static byte[] fragmentSpirv() {
         Body b = new Body();
         Picture.Frame frame = new Picture.Frame(b);
+        return Picture.finish(b, frame, trace(b, frame, SHOWN));
+    }
+
+    /**
+     * {@code vec4 name(vec3 from, vec3 along)}: what a ray of another shader's meets in this picture, the boxes read
+     * from {@code shown} at {@code binding}, as {@link RigidTechnique#surroundings} describes it. The ray is in units of
+     * {@code unit} metres from {@code origin}, so that a shader working in a box scaled and moved can ask in its own; the
+     * distance comes back in them too.
+     */
+    static Function surroundings(String name, int binding, int bodies, double[] extent, double unit, double[] origin) {
+        Buffer shown = new Buffer("shown", binding, F32);
+        Body b = new Body();
+        Expr[] from = new Expr[3];
+        Expr[] along = new Expr[3];
+        for (int a = 0; a < 3; a++) {
+            from[a] = add(mul(component(new Expr.Param(0, Body.VEC3), a), f(unit)), f(origin[a]));
+            along[a] = component(new Expr.Param(1, Body.VEC3), a);
+        }
+        // The picture shows a box between steps by its push constant; asked from elsewhere it shows the step's start,
+        // as a view that never blends does.
+        Picture.Frame frame = new Picture.Frame(b, from, along, 0, bodies, extent[0], extent[2]);
+        LocalVar[] rgb = trace(b, frame, shown);
+        Expr distance = div(v(frame.seen), f(unit));
+        List<Statement> body = new ArrayList<>(b.region().statements());
+        body.add(new Statement.Return(Body.vec4(Body.vec3(v(rgb[0]), v(rgb[1]), v(rgb[2])), distance)));
+        return new Function(name, new Type.FunctionType(Body.VEC4, List.of(Body.VEC3, Body.VEC3)), new Region(body));
+    }
+
+    /** What the frame's ray meets: the colour, with {@link Picture.Frame#seen} set to how far along it. */
+    private static LocalVar[] trace(Body b, Picture.Frame frame, Buffer shown) {
         LocalVar[] eye = frame.eye;
         LocalVar[] d = frame.d;
         LocalVar alpha = frame.alpha;
@@ -84,10 +122,10 @@ final class BoxShader {
             LocalVar[] o = new LocalVar[3];
             LocalVar[] half = new LocalVar[3];
             for (int a = 0; a < 3; a++) {
-                Expr c = mix(load(SHOWN, add(v(base), i(Boxes.CENTRE_BEFORE + a))),
-                        load(SHOWN, add(v(base), i(Boxes.CENTRE_AFTER + a))), v(alpha));
+                Expr c = mix(load(shown, add(v(base), i(Boxes.CENTRE_BEFORE + a))),
+                        load(shown, add(v(base), i(Boxes.CENTRE_AFTER + a))), v(alpha));
                 o[a] = pass.let("o", sub(v(eye[a]), c));
-                half[a] = pass.let("half", load(SHOWN, add(v(base), i(Boxes.HALF + a))));
+                half[a] = pass.let("half", load(shown, add(v(base), i(Boxes.HALF + a))));
             }
             LocalVar reach2 = pass.let("reach2", Picture.dot(half, half));
             LocalVar along = pass.let("along", Picture.dot(o, d));
@@ -96,7 +134,7 @@ final class BoxShader {
                 LocalVar root = meets.let("root", sqrt(v(disc)));
                 Expr ahead = gt(sub(v(root), v(along)), f(0));
                 Expr sooner = lt(sub(neg(v(along)), v(root)), v(best));
-                meets.when(and(ahead, sooner), near -> slabs(near, k, base, o, half, d, alpha, best, hit, edged,
+                meets.when(and(ahead, sooner), near -> slabs(near, shown, k, base, o, half, d, alpha, best, hit, edged,
                         pale, normal));
             });
             pass.set(k, add(v(k), i(1)));
@@ -109,22 +147,22 @@ final class BoxShader {
                 box.set(rgb[a], mul(v(rgb[a]), mix(f(1), f(EDGE_LIGHT), v(edged))));
             }
         });
-        return Picture.finish(b, frame, rgb);
+        return rgb;
     }
 
     /**
      * Box {@code k}, met by the ray if it is: kept as the nearest, with its normal and whether the ray met it on an
      * edge's band, if nearer than {@code best}. {@code o} is the eye less the box's blended centre.
      */
-    private static void slabs(Body b, LocalVar k, LocalVar base, LocalVar[] o, LocalVar[] half, LocalVar[] d,
+    private static void slabs(Body b, Buffer shown, LocalVar k, LocalVar base, LocalVar[] o, LocalVar[] half, LocalVar[] d,
                               LocalVar alpha, LocalVar best, LocalVar hit, LocalVar edged, LocalVar pale,
                               LocalVar[] normal) {
         // The orientation, blended the short way round, and left unnormalised: rotate divides by its length.
         LocalVar[] before = new LocalVar[4];
         LocalVar[] after = new LocalVar[4];
         for (int j = 0; j < 4; j++) {
-            before[j] = b.let("q0", load(SHOWN, add(v(base), i(Boxes.TURNED_BEFORE + j))));
-            after[j] = b.let("q1", load(SHOWN, add(v(base), i(Boxes.TURNED_AFTER + j))));
+            before[j] = b.let("q0", load(shown, add(v(base), i(Boxes.TURNED_BEFORE + j))));
+            after[j] = b.let("q1", load(shown, add(v(base), i(Boxes.TURNED_AFTER + j))));
         }
         LocalVar way = b.let("way", f(1));
         Expr aligned = add(Picture.dot(before, after), mul(v(before[3]), v(after[3])));
@@ -139,7 +177,7 @@ final class BoxShader {
 
         // A sphere, its radius the first half-extent: met where a quadratic says, in its own frame, and painted in
         // octants of that frame, as the spheres' picture paints them, so that its turning shows.
-        LocalVar round = b.let("round", load(SHOWN, add(v(base), i(Boxes.SHAPE))));
+        LocalVar round = b.let("round", load(shown, add(v(base), i(Boxes.SHAPE))));
         b.when(gt(v(round), f(0.5f)), ball -> {
             LocalVar hh = ball.let("hh", Picture.dot(os, ds));
             LocalVar cc = ball.let("cc", sub(Picture.dot(os, os), mul(v(half[0]), v(half[0]))));

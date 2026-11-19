@@ -28,7 +28,23 @@
         much of the rest; fewer particles a cell, as the fluid demo's control has it, the remainder.
       - **No native image and no installer**: vexelray-dist ships the fluid and rigid demos, not this one.
       - **The box's picture does not blend between steps**: its `alpha` param stays at zero, a millisecond behind,
-        which shows nothing at 60 Hz but would at a slower exchange.
+        which shows nothing at 60 Hz but would at a slower exchange. The water's trace of it
+        (`RigidTechnique.surroundings`) shows each box where its step started for the same reason; a blend there would
+        need `alpha` pushed to the water's shader as well.
+- [ ] **What the water seeing the box (2026-11-19) left.** The water's reflected and refracted rays trace the box's
+      picture (`SurfaceTechnique.Surroundings`). Left, roughly in order of what it would add:
+      - **The sky is the box picture's, a dark grey**, so the mirror the water is at a grazing angle is a dim one. A sky
+        with a gradient and a sun in it, in `Picture.background`, would give the reflections something to show, and the
+        rigid demo the same sky.
+      - **No shadows.** The box shades neither the water nor the floor under it, and the water does not darken the box's
+        sides under its surface. One ray toward the light against the same trace would do both.
+      - **No caustics** on the floor or the box: light bent by the surface and gathered into a texture the floor reads.
+      - **The surface's normals carry the 40³ grid's grain**, which the refracted floor shows as a wobble finer than the
+        waves. Sampling the grid tricubically, or blurring the mass once before the march, would smooth it.
+      - **One bend.** The refracted ray is not bent again where it leaves the water (a thin sheet, a wall seen from
+        outside), and is never reflected back inside it.
+      - **The water's absorption is per unit of the march, not per metre**: `CLEAR_ABSORB` is tuned by eye for a tank
+        a metre across, and a larger tank would look as clear as this one.
 - [ ] **Static SDF geometry both simulations meet**, such as an endless tunnel system: a tiled layout (3D Truchet
       tiles or a gyroid) carved with fractal detail (a Menger sponge, inversion fractals, layered noise).
 - [ ] **A body that holds fluid**, such as a potion bottle carried and swung: a closed patch of fluid (prop scale)

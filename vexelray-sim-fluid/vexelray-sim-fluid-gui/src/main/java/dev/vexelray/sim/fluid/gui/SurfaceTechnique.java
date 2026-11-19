@@ -1,5 +1,6 @@
 package dev.vexelray.sim.fluid.gui;
 
+import dev.supirvast.vastir.core.Function;
 import dev.supirvast.vulkan.Vk;
 import dev.supirvast.vulkan.VulkanDevice;
 import dev.vexelray.engine.FrameContext;
@@ -34,6 +35,26 @@ public final class SurfaceTechnique implements RenderTechnique {
 
     /** The binding the grid is read from: a storage buffer, filled from the feed. */
     public static final String GRID = "grid";
+
+    /** The binding {@link Surroundings} read from, if the technique has them: a storage buffer, filled from a feed. */
+    public static final String SURROUNDINGS = "surroundings";
+
+    /** Where {@link Surroundings#trace} must read its buffer: set 0, this binding. */
+    public static final int SURROUNDINGS_BINDING = 1;
+
+    /**
+     * What the water's rays meet past its surface, drawn by another technique in the same view: the reflected ray what
+     * the water mirrors, the refracted one what shows through it, dimmed and tinted by the water it crosses on the way.
+     * Without them the water reflects a sky of its own and shows a backdrop through it.
+     *
+     * @param trace {@code vec4 trace(vec3 from, vec3 along)}: the colour seen along a ray, as that technique would draw
+     *              it, and how far along it, or at least {@code 1e20} for nothing; in the march's units, where the box is
+     *              two across about the origin. It reads a storage buffer at {@link #SURROUNDINGS_BINDING}, which the
+     *              host binds as {@link #SURROUNDINGS}
+     * @param sunX  toward the light that technique is lit by, unit length, so that the water's glints agree with it
+     */
+    public record Surroundings(Function trace, double sunX, double sunY, double sunZ) {
+    }
 
     /** The water: a clear blue the key light has something to shade, against a dark sky. */
     private static final Surface.Rgb WATER = new Surface.Rgb(0.25, 0.5, 0.9);
@@ -79,6 +100,7 @@ public final class SurfaceTechnique implements RenderTechnique {
 
     private final Grid grid;
     private final Orbit orbit;
+    private final Surroundings around;
     private final SdfScene scene;
     private final int pushBytes;
     private GraphicsPipeline pipeline;
@@ -96,6 +118,15 @@ public final class SurfaceTechnique implements RenderTechnique {
      * must have this one's, or the two pictures will not line up.
      */
     public SurfaceTechnique(Grid grid, Orbit orbit, double focalLength) {
+        this(grid, orbit, focalLength, null);
+    }
+
+    /**
+     * As above, its rays meeting {@code around} past the surface, drawn by another technique in the same view through the
+     * same lens: what it mirrors, and what shows through it.
+     */
+    public SurfaceTechnique(Grid grid, Orbit orbit, double focalLength, Surroundings around) {
+        this.around = around;
         this.grid = grid;
         this.orbit = orbit;
         int longest = Math.max(grid.nx(), Math.max(grid.ny(), grid.nz()));
@@ -126,7 +157,8 @@ public final class SurfaceTechnique implements RenderTechnique {
 
     @Override
     public List<TechniqueBinding> bindings() {
-        return List.of(TechniqueBinding.buffer(GRID));
+        return around == null ? List.of(TechniqueBinding.buffer(GRID))
+                : List.of(TechniqueBinding.buffer(GRID), TechniqueBinding.buffer(SURROUNDINGS));
     }
 
     @Override
@@ -138,11 +170,19 @@ public final class SurfaceTechnique implements RenderTechnique {
         // other per pixel; without one it composites by order alone.
         pipeline = new GraphicsPipeline(device, ctx.renderPass(), ctx.width(), ctx.height(),
                 FluidField.vertexSpirv(), "main",
-                FluidField.fragmentSpirv(scene, grid.nx(), grid.ny(), grid.nz(), grid.restMass(), ISO), "main",
+                fragmentSpirv(), "main",
                 ctx.hasDepth() ? config.withDepth(GraphicsPipeline.Config.Depth.TEST_AND_WRITE) : config);
         commands = new DrawCommands(device);
         arena = Arena.ofConfined();
         push = arena.allocate(pushBytes, Float.BYTES);
+    }
+
+    /**
+     * The fragment stage it draws with: the march of its grid, lit as water, tracing its surroundings if it has them.
+     * Made on each call, which {@link #realize} does once; public so that a shader can be checked without a device.
+     */
+    public byte[] fragmentSpirv() {
+        return FluidField.fragmentSpirv(scene, grid.nx(), grid.ny(), grid.nz(), grid.restMass(), ISO, around);
     }
 
     @Override
