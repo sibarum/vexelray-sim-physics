@@ -99,3 +99,8 @@ light traced from the sun through each step's surface, kept with that step's gri
 architecture). The coupling's part is the shadow: the physics lane hands the box's `Solid` (sim-core's contract) to
 `Caustics.run` with the box picture's light, so the photons the box stands in front of never reach the floor. The panel's
 "Colours parted" (`Messages.Light`) sets how far red and blue part, from water's own to forty times it.
+
+**A sky to mirror** (2026-11-20). The box picture's sky (`Picture.background`, vexelray-sim-rigid-gui) was a dark grey,
+so the water at a grazing angle mirrored almost nothing. It is now the water's own sky in display gamma (pale at the
+horizon, blue overhead, a dark ground below the line) with the sun's disc and a warm glow where the picture's light
+comes from. The water's far side mirrors it, and the rigid demo has the same sky.

@@ -33,9 +33,6 @@
         need `alpha` pushed to the water's shader as well.
 - [ ] **What the water seeing the box (2026-11-19) left.** The water's reflected and refracted rays trace the box's
       picture (`SurfaceTechnique.Surroundings`). Left, roughly in order of what it would add:
-      - **The sky is the box picture's, a dark grey**, so the mirror the water is at a grazing angle is a dim one. A sky
-        with a gradient and a sun in it, in `Picture.background`, would give the reflections something to show, and the
-        rigid demo the same sky.
       - **The box shadows only the floor** (through `Caustics`): not the water's surface, and the water does not darken
         the box's sides under it. One ray toward the light against the same trace would do both.
       - **The box receives no caustics**: its sides under the water are lit by the box picture's light as though the

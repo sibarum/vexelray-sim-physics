@@ -78,8 +78,19 @@ final class Picture {
     /** From the light's side. Normalised by hand: (0.35, 0.85, 0.4) / |…|. */
     static final double[] LIGHT = normalise(0.35, 0.85, 0.4);
 
-    private static final double[] SKY_LOW = {0.16, 0.17, 0.19};
-    private static final double[] SKY_HIGH = {0.05, 0.06, 0.08};
+    /**
+     * The sky, as the display shows it: pale at the horizon, a deeper blue overhead, a dark ground below the horizon
+     * past the floor, softly joined at the line. The same tones as a fluid's own sky ({@code WaterShading}), in display
+     * gamma where that one is linear, so water drawn over this picture mirrors what it would have mirrored alone.
+     */
+    private static final double[] ZENITH = {0.43, 0.55, 0.72};
+    private static final double[] HORIZON = {0.80, 0.85, 0.89};
+    private static final double[] GROUND = {0.20, 0.21, 0.23};
+    /** The sun's disc, about a degree and a half across, and the glow around it, warmer, a tight one and a wide one. */
+    private static final double SUN_INNER = Math.cos(Math.toRadians(0.6));
+    private static final double SUN_OUTER = Math.cos(Math.toRadians(0.8));
+    private static final double[] SUN_DISC = {1.0, 0.98, 0.92};
+    private static final double[] SUN_GLOW = {1.0, 0.86, 0.62};
     private static final double[] FLOOR_A = {0.30, 0.31, 0.33};
     private static final double[] FLOOR_B = {0.24, 0.25, 0.27};
     private static final double[] BODY_A = {0.90, 0.55, 0.22};
@@ -148,18 +159,34 @@ final class Picture {
     }
 
     /**
-     * What the ray sees past every body: sky, darker overhead, and the checkered floor inside the box where the ray
-     * reaches it before {@code best}.
+     * What the ray sees past every body: the sky, with the sun in it where the light comes from, and the checkered
+     * floor inside the box where the ray reaches it before {@code best}.
      */
     static LocalVar[] background(Body b, Frame frame, LocalVar best) {
         LocalVar[] d = frame.d;
         LocalVar[] eye = frame.eye;
-        LocalVar up = b.let("up", clamp(add(mul(v(d[1]), f(0.5)), f(0.5)), f(0), f(1)));
+        LocalVar height = b.let("height", smoothstep(b, 0, 0.7, v(d[1])));
+        LocalVar overGround = b.let("overGround", smoothstep(b, -0.12, 0.02, v(d[1])));
+        // The sun: how near the ray runs to the light, its disc, and its glow as the cosine's 16th and 256th powers.
+        LocalVar c = b.let("toSun", max(f(0), add(add(mul(v(d[0]), f(LIGHT[0])), mul(v(d[1]), f(LIGHT[1]))),
+                mul(v(d[2]), f(LIGHT[2])))));
+        LocalVar disc = b.let("disc", smoothstep(b, SUN_OUTER, SUN_INNER, v(c)));
+        LocalVar c16 = b.let("c16", v(c));
+        for (int k = 0; k < 4; k++) {
+            b.set(c16, mul(v(c16), v(c16)));
+        }
+        LocalVar c256 = b.let("c256", v(c16));
+        for (int k = 0; k < 4; k++) {
+            b.set(c256, mul(v(c256), v(c256)));
+        }
+        LocalVar glow = b.let("glow", mul(add(mul(v(c16), f(0.10)), mul(v(c256), f(0.35))), v(overGround)));
         LocalVar seen = b.let("seen", v(best));
         frame.seen = seen;
         LocalVar[] rgb = new LocalVar[3];
         for (int a = 0; a < 3; a++) {
-            rgb[a] = b.let("rgb", mix(f(SKY_LOW[a]), f(SKY_HIGH[a]), v(up)));
+            Expr sky = mix(f(GROUND[a]), mix(f(HORIZON[a]), f(ZENITH[a]), v(height)), v(overGround));
+            Expr lit = add(sky, mul(v(glow), f(SUN_GLOW[a])));
+            rgb[a] = b.let("rgb", clamp(mix(lit, f(SUN_DISC[a]), mul(v(disc), v(overGround))), f(0), f(1)));
         }
         b.when(lt(v(d[1]), f(-1e-4)), down -> {
             LocalVar t = down.let("tf", div(neg(v(eye[1])), v(d[1])));
@@ -237,6 +264,12 @@ final class Picture {
         Function main = new Function("main", new Type.FunctionType(Type.VOID, List.of()), b.finish());
         return new CoreToSpirv().lower(new CoreModule().addEntryPoint(EntryPoint.of(main, ShaderStage.FRAGMENT)))
                 .toByteArray();
+    }
+
+    /** Hermite's smooth step of {@code x} from {@code edge0} to {@code edge1}, as GLSL's {@code smoothstep}. */
+    private static Expr smoothstep(Body b, double edge0, double edge1, Expr x) {
+        LocalVar t = b.let("t", clamp(div(sub(x, f(edge0)), f(edge1 - edge0)), f(0), f(1)));
+        return mul(mul(v(t), v(t)), sub(f(3), mul(f(2), v(t))));
     }
 
     static Expr dot(LocalVar[] a, LocalVar[] b) {
