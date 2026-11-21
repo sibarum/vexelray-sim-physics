@@ -23,11 +23,17 @@
       state and load go through mapped buffers (`Boxes.report`, `Boxes.EXTERNAL`), which took a world step from
       160 ms to 37 ms. Left:
       - **The world runs at about 80% of real time**, steadily (2026-11-20; it was 45 to 57%, and slowing as it ran). A
-        world step is 9 exchanges of 2 ms, each five of the water's steps (about 142,000 particles, 0.315 ms each), the
-        device's sum of the load waited for, and a step of the box waited for (0.18 ms). Headless that adds to about
-        17 ms; the demo measures 20, and the 3 ms between are not the picture (a window of 2.5 times fewer pixels runs no
-        faster) and are not yet found. Recording an exchange as one submission (namespaced buffers, above) would take
-        the waits out; fewer particles a cell, as the fluid demo's control has it, would halve the water's share.
+        world step is 9 exchanges of 2 ms, 2.33 ms each in the demo: five of the water's steps (about 142,000
+        particles) and the device's sum of its load, 2.0 ms waited for; the box's step, 0.2 ms waited for. The water's
+        step is 0.315 ms in a batch of thousands, but 0.37 ms waited for five at a time, the device idle between, and
+        0.40 ms once the laptop GPU has clocked down under a minute of it: the same headless as in the demo, so neither
+        the picture nor the compute queue the demo is lent costs anything measurable. Recording an exchange as one
+        submission (namespaced buffers, above), the body's state and load passed on the device, would take the idle
+        out; fewer particles a cell, as the fluid demo's control has it, would halve the water's share.
+      - **Closing it sometimes faults**: twice in about thirty runs (2026-11-20), the log has the logic lane throw a
+        `RejectedExecutionException` from a delivery as it stops, a `Timer` task refused by an executor already
+        terminated, and the shutdown reported as a fault. `Physics.step` asks the timer for its next step; a step
+        delivered after the timer has stopped is the likely way in. Not looked at further.
       - **No native image and no installer**: vexelray-dist ships the fluid and rigid demos, not this one.
       - **The box's picture does not blend between steps**: its `alpha` param stays at zero, a millisecond behind,
         which shows nothing at 60 Hz but would at a slower exchange. The water's trace of it
