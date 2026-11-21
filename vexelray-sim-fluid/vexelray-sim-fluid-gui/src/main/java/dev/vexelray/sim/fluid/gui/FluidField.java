@@ -81,10 +81,14 @@ final class FluidField {
                                 SurfaceTechnique.Surroundings around) {
         Function mass = mass(nx, ny, nz);
         Function light = map > 0 ? light(nx, ny, nz, map) : null;
-        SdfScene lit = scene.withShading(new WaterShading(mass, light, restMass, nx, ny, nz, around));
+        Function bodyLight = map > 0 && around != null ? bodyLight(nx, ny, nz, map) : null;
+        SdfScene lit = scene.withShading(new WaterShading(mass, light, bodyLight, restMass, nx, ny, nz, around));
         List<Function> helpers = new ArrayList<>(List.of(mass));
         if (light != null) {
             helpers.add(light);
+        }
+        if (bodyLight != null) {
+            helpers.add(bodyLight);
         }
         if (around != null) {
             helpers.add(around.trace());
@@ -132,6 +136,85 @@ final class FluidField {
         }
         body.add(new Statement.Return(Ir.v3(channel[0], channel[1], channel[2])));
         return new Function(LIGHT_FUNCTION, new Type.FunctionType(Ir.V3, List.of(Ir.V3)), new Region(body));
+    }
+
+    /** The name of the solid's light sampler, {@code vec4 bodyLight(vec3)}. */
+    static final String BODY_LIGHT_FUNCTION = "bodyLight";
+
+    /**
+     * {@code vec4 bodyLight(vec3 p)}: the light {@link Caustics} let through the water onto the solid's face at the
+     * world point {@code p}, red, green and blue, where 1 is the open sun's on a face square to it; and, fourth, the
+     * light that face would have from the sun with no water, the cosine between them. The solid and the sun are the ones
+     * the light was traced for, kept with it. All zero where there was no solid.
+     */
+    static Function bodyLight(int nx, int ny, int nz, int map) {
+        Buffer grid = new Buffer("grid", GRID_BINDING, Ir.F32);
+        double cell = cell(nx, ny, nz);
+        int paramsAt = Caustics.paramsOffset(nx, ny, nz, map);
+        double facesAt = paramsAt + Caustics.PARAM_SLOT;
+        int face = Caustics.FACE;
+        List<Statement> body = new ArrayList<>();
+        Expr[] p = new Expr[Caustics.PARAM_WORDS];
+        for (int k = 0; k < p.length; k++) {
+            p[k] = local(body, "bp" + k, new Expr.BufferLoad(grid, Ir.i(paramsAt + k)));
+        }
+        // The point in nodes, from the solid's centre, into its frame.
+        Expr q = Ir.add(Ir.scale(Ir.POINT, Ir.f(1.0 / cell)), Ir.v3((nx - 1) / 2.0, (ny - 1) / 2.0, (nz - 1) / 2.0));
+        Expr[] quaternion = {p[7], p[8], p[9], p[10]};
+        Expr at = local(body, "bAt", turnBack(body, "bR", Ir.sub(q, Ir.v3(p[4], p[5], p[6])), quaternion));
+        Expr half = local(body, "bHalf", Ir.max(Ir.v3(p[11], p[12], p[13]), Ir.v3(1e-6, 1e-6, 1e-6)));
+        Expr out = local(body, "bOut", Ir.div(Ir.abs(at), half));
+        // The face: the slab the point is farthest out on, for its size.
+        Expr onX = local(body, "bOnX", Ir.mul(Ir.step(Ir.y(out), Ir.x(out)), Ir.step(Ir.z(out), Ir.x(out))));
+        Expr onY = local(body, "bOnY", Ir.mul(Ir.sub(Ir.f(1), onX), Ir.step(Ir.z(out), Ir.y(out))));
+        Expr onZ = local(body, "bOnZ", Ir.sub(Ir.sub(Ir.f(1), onX), onY));
+        Expr outward = local(body, "bSide", Ir.step(Ir.zero(Ir.V3), at));
+        Expr which = local(body, "bFace", Ir.add(Ir.add(Ir.mul(onX, Ir.x(outward)),
+                Ir.mul(onY, Ir.add(Ir.f(2), Ir.y(outward)))), Ir.mul(onZ, Ir.add(Ir.f(4), Ir.z(outward)))));
+        Expr across = Ir.div(at, half);
+        Expr u = Ir.add(Ir.add(Ir.mul(onX, Ir.y(across)), Ir.mul(onY, Ir.z(across))), Ir.mul(onZ, Ir.x(across)));
+        Expr w = Ir.add(Ir.add(Ir.mul(onX, Ir.z(across)), Ir.mul(onY, Ir.x(across))), Ir.mul(onZ, Ir.y(across)));
+        Expr mu = local(body, "bMu", Ir.clamp(Ir.sub(Ir.mul(Ir.add(u, Ir.f(1)), Ir.f(face / 2.0)), Ir.f(0.5)),
+                Ir.f(0), Ir.f(face - 1.001)));
+        Expr mv = local(body, "bMv", Ir.clamp(Ir.sub(Ir.mul(Ir.add(w, Ir.f(1)), Ir.f(face / 2.0)), Ir.f(0.5)),
+                Ir.f(0), Ir.f(face - 1.001)));
+        Expr u0 = local(body, "bU0", floor(mu));
+        Expr v0 = local(body, "bV0", floor(mv));
+        Expr tu = local(body, "bTu", Ir.sub(mu, u0));
+        Expr tv = local(body, "bTv", Ir.sub(mv, v0));
+        Expr has = local(body, "bHas", p[Caustics.PARAM_WORDS - 1]);
+        Expr[] channel = new Expr[3];
+        for (int c = 0; c < 3; c++) {
+            Expr base = Ir.add(Ir.mul(which, Ir.f(face * face)), Ir.f(facesAt + (double) c * 6 * face * face));
+            Expr[] corner = new Expr[4];
+            for (int k = 0; k < 4; k++) {
+                Expr index = Ir.add(Ir.add(Ir.mul(Ir.add(v0, Ir.f(k >> 1)), Ir.f(face)), Ir.add(u0, Ir.f(k & 1))),
+                        base);
+                corner[k] = new Expr.BufferLoad(grid, new Expr.Convert(index, Type.int32()));
+            }
+            channel[c] = local(body, "bLight" + c, Ir.mul(has,
+                    Ir.mix(Ir.mix(corner[0], corner[1], tu), Ir.mix(corner[2], corner[3], tu), tv)));
+        }
+        // The face's outward normal and the sun, both in the solid's frame.
+        Expr normal = Ir.mul(Ir.v3(onX, onY, onZ), Ir.sub(Ir.scale(outward, Ir.f(2)), Ir.v3(1, 1, 1)));
+        Expr sun = turnBack(body, "bS", Ir.v3(p[0], p[1], p[2]), quaternion);
+        Expr dry = Ir.mul(has, Ir.max(Ir.dot(normal, sun), Ir.f(0)));
+        body.add(new Statement.Return(Ir.v4(channel[0], channel[1], channel[2], dry)));
+        return new Function(BODY_LIGHT_FUNCTION, new Type.FunctionType(Ir.V4, List.of(Ir.V3)), new Region(body));
+    }
+
+    /** {@code v} turned by the conjugate of the quaternion {@code (x, y, z, w)}: from the world's frame into the solid's. */
+    private static Expr turnBack(List<Statement> body, String name, Expr vector, Expr[] q) {
+        Expr v = local(body, name + "v", vector);
+        Expr u = local(body, name + "u", Ir.v3(Ir.neg(q[0]), Ir.neg(q[1]), Ir.neg(q[2])));
+        Expr c = local(body, name + "c", cross(u, v));
+        return Ir.add(Ir.add(v, Ir.scale(c, Ir.mul(Ir.f(2), q[3]))), Ir.scale(cross(u, c), Ir.f(2)));
+    }
+
+    private static Expr cross(Expr a, Expr b) {
+        return Ir.v3(Ir.sub(Ir.mul(Ir.y(a), Ir.z(b)), Ir.mul(Ir.z(a), Ir.y(b))),
+                Ir.sub(Ir.mul(Ir.z(a), Ir.x(b)), Ir.mul(Ir.x(a), Ir.z(b))),
+                Ir.sub(Ir.mul(Ir.x(a), Ir.y(b)), Ir.mul(Ir.y(a), Ir.x(b))));
     }
 
     /** The vertex stage that pairs with {@link #fragmentSpirv}: the fullscreen triangle that writes {@code vUv}. */

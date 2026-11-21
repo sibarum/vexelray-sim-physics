@@ -52,8 +52,10 @@ public final class SurfaceTechnique implements RenderTechnique {
      *              two across about the origin. It reads a storage buffer at {@link #SURROUNDINGS_BINDING}, which the
      *              host binds as {@link #SURROUNDINGS}
      * @param sunX  toward the light that technique is lit by, unit length, so that the water's glints agree with it
+     * @param ambient the share of a body's light that technique gives it from everywhere, the rest being the sun's by
+     *                the cosine: what the water takes to light a body under it with its own light instead
      */
-    public record Surroundings(Function trace, double sunX, double sunY, double sunZ) {
+    public record Surroundings(Function trace, double sunX, double sunY, double sunZ, double ambient) {
     }
 
     /** The water: a clear blue the key light has something to shade, against a dark sky. */

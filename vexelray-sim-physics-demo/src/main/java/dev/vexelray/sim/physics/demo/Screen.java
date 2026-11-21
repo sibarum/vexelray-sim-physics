@@ -204,7 +204,7 @@ final class Screen implements AutoCloseable {
         double[] light = RigidTechnique.light();
         SurfaceTechnique.Surroundings around = new SurfaceTechnique.Surroundings(
                 RigidTechnique.surroundings(Shape.BOXES, "boxes", SurfaceTechnique.SURROUNDINGS_BINDING, 1, extent),
-                light[0], light[1], light[2]);
+                light[0], light[1], light[2], RigidTechnique.ambient());
         SurfaceTechnique water = new SurfaceTechnique(new SurfaceTechnique.Grid(s.nodes(), s.nodes(), s.nodes(), 1, s.light()),
                 orbit, RigidTechnique.FOCAL_LENGTH, around);
         box.depth(water.depthNear(), water.depthFar());

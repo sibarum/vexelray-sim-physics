@@ -129,6 +129,11 @@ public final class RigidTechnique implements RenderTechnique {
         return Picture.LIGHT.clone();
     }
 
+    /** The share of a body's light from everywhere, the rest being {@link #light}'s by the cosine to it. */
+    public static double ambient() {
+        return Picture.AMBIENT;
+    }
+
     @Override
     public List<TechniqueBinding> bindings() {
         return List.of(TechniqueBinding.buffer(SHOWN));

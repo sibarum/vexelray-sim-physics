@@ -63,6 +63,59 @@ class CausticsTest {
         }
     }
 
+    /**
+     * A box half in still water, the sun to one side: the face under the water toward the sun has what a flat surface
+     * lets through at the angle the water bends it to, less what the water on the way takes, and the face away from the
+     * sun has none.
+     */
+    @Test
+    void theWaterLightsTheFaceOfABoxUnderItThatFacesTheSun() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        double[] sun = {0.35, 0.85, 0.4};
+        double length = Math.sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
+        for (int a = 0; a < 3; a++) {
+            sun[a] /= length;
+        }
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = still(context);
+             Caustics light = water.caustics(1, 128, 768)) {
+            double middle = (N - 1) * CELL / 2;
+            Solid box = Solid.resting(middle, (Flip3.WALL + DEPTH) * CELL, middle, 6 * CELL, 3 * CELL, 6 * CELL);
+            // In the water as well, as a floating body is: the grid under it is empty, and its surface is not there.
+            water.solid(box, CELL);
+            water.advance(1);
+            light.run(sun[0], sun[1], sun[2], 1, box, CELL);
+            float[] faces = light.faceLight();
+            int f = Caustics.FACE;
+            // Face +x is the second; across it, u runs along y and v along z. The lower half is under the water.
+            double toward = faceMean(faces, 1, 1, f, 2, f / 2 - 3, 4, f - 4);
+            double away = faceMean(faces, 1, 0, f, 2, f / 2 - 3, 4, f - 4);
+            // A flat surface: what Fresnel lets in, as irradiance on a face square to the bent ray, on this face.
+            double eta = 1 / Caustics.IOR[1];
+            double cos = sun[1];
+            double root = Math.sqrt(1 - eta * eta * (1 - cos * cos));
+            double[] bent = {-eta * sun[0], -eta * sun[1] + (eta * cos - root), -eta * sun[2]};
+            double fresnel = 0.02 + 0.98 * Math.pow(1 - cos, 5);
+            double open = (1 - fresnel) * sun[1] / -bent[1] * -bent[0];
+            System.out.printf("face toward the sun %.4f (open %.4f), away %.4f%n", toward, open, away);
+            assertTrue(toward < 1.02 * open && toward > 0.6 * open, "toward the sun: " + toward + " against " + open);
+            assertTrue(away < 0.02 * toward, "away from the sun: " + away);
+        }
+    }
+
+    /** The mean of a channel of face {@code face}'s map over texels {@code [u0, u1) × [v0, v1)}. */
+    private static double faceMean(float[] faces, int channel, int face, int f, int u0, int u1, int v0, int v1) {
+        double sum = 0;
+        int count = 0;
+        for (int v = v0; v < v1; v++) {
+            for (int u = u0; u < u1; u++) {
+                sum += faces[channel * 6 * f * f + face * f * f + v * f + u];
+                count++;
+            }
+        }
+        return sum / count;
+    }
+
     /** What a run costs at the demos' size, printed: the pass is meant to be small beside a world step. */
     @Test
     void aRunIsCheap() {

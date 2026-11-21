@@ -109,3 +109,8 @@ comes from. The water's far side mirrors it, and the rigid demo has the same sky
 toward the sun, and where the box is in the way the surface loses its glints and the sun's share of its scattered
 light. What the refracted ray brings back of the box under the water is dimmed by the water between that point and the
 sun, sampled from the fluid's own mass, since the box's picture lights it as though there were no water.
+
+**Light on the box under the water** (2026-11-20). `Caustics` lands the photons that meet the box under the water on
+its faces, and the water's shading relights what it sees of the box there: the share of the box picture's light from
+everywhere (`RigidTechnique.ambient`, handed over in `Surroundings`) comes through the water over it, and the sun's
+share is what the photons left on that face, waves and all, in place of the cosine the box picture lit it by.

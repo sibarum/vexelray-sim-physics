@@ -26,7 +26,7 @@ class SeenThroughWaterTest {
         SurfaceTechnique water = new SurfaceTechnique(new SurfaceTechnique.Grid(40, 40, 40, 1, 256), new Orbit(),
                 RigidTechnique.FOCAL_LENGTH, new SurfaceTechnique.Surroundings(
                         RigidTechnique.surroundings(Shape.BOXES, "boxes", SurfaceTechnique.SURROUNDINGS_BINDING, 1,
-                                extent), light[0], light[1], light[2]));
+                                extent), light[0], light[1], light[2], RigidTechnique.ambient()));
         NativeTools.ValidationResult result = tools.validate(water.fragmentSpirv());
         assertTrue(result.valid(), () -> "spirv-val rejected the water tracing the box:\n" + result.output());
     }

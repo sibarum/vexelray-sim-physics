@@ -92,7 +92,11 @@ processor checks the threading rules at compile time.
   widened by a factor the demo sets, 10 by default), added into a 256² map with integer atomics. The map is kept after
   the grid in the same feed slot, so the floor's light is always the drawn surface's own; the shader reads it at the
   floor (`FluidField.light`). About 0.3 ms a step on the GPU (`CausticsTest`). A solid given to `Caustics.run`
-  shadows the photons, which the coupled demo uses for the box's shadow.
+  shadows the photons, which the coupled demo uses for the box's shadow; the photons that meet it under the water
+  land in a map for each of its six faces instead (32² texels each), kept after the floor's with the solid and the sun
+  they were traced for, and the shader reads them back where its refracted ray meets a body (`FluidField.bodyLight`).
+  Columns whose crossing is the solid's underside are filled from the water around before the photons go, so the
+  surface next to a floating body is the water's level and not its underside's.
 - **Readbacks happen on the lane**, where waiting costs the world and not the window: the 2D picture and its
   diagnostics every world step, the 3D readings every sixth while the surface shows (every step while the flat
   picture does, which is why that view slows the world).

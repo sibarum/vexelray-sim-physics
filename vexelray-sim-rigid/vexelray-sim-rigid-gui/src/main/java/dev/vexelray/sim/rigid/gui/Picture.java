@@ -77,6 +77,8 @@ final class Picture {
     private static final double CHECKER = 0.05;
     /** From the light's side. Normalised by hand: (0.35, 0.85, 0.4) / |…|. */
     static final double[] LIGHT = normalise(0.35, 0.85, 0.4);
+    /** The share of a body's light from everywhere; the rest is the light's, by the cosine to it. */
+    static final double AMBIENT = 0.22;
 
     /**
      * The sky, as the display shows it: pale at the horizon, a deeper blue overhead, a dark ground below the horizon
@@ -234,7 +236,7 @@ final class Picture {
         LocalVar spec = b.let("spec", mul(f(0.35), mul(v(nh8), mul(v(nh8), v(nh8)))));
         LocalVar g = b.let("g", mul(v(hit), f(0.618034)));
         LocalVar tint = b.let("tint", sub(v(g), floor(v(g))));
-        LocalVar light = b.let("light", add(f(0.22), mul(f(0.78), v(diffuse))));
+        LocalVar light = b.let("light", add(f(AMBIENT), mul(f(1 - AMBIENT), v(diffuse))));
         LocalVar toward = b.let("toward", pale);
         for (int a = 0; a < 3; a++) {
             Expr colour = mix(mix(f(BODY_A[a]), f(BODY_B[a]), v(tint)), f(1), v(toward));

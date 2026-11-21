@@ -56,7 +56,9 @@ import static dev.supirvast.vastir.build.Body.v;
  * <ol>
  *   <li><b>The surface's height</b>, column by column: the topmost node where the mass crosses half of rest, between
  *       nodes by the two masses. A column with no water has its height at the floor. The same pass copies the grid
- *       into the buffer the picture is kept from.</li>
+ *       into the buffer the picture is kept from. A column whose crossing is inside the solid (the solid's underside,
+ *       where a body floats) is marked, and the smoothing fills it from the water within two columns, so the water's
+ *       level runs in under the solid's edge instead of being pulled down to its underside.</li>
  *   <li><b>Smoothed</b>, by a 3 × 3 binomial over the columns. The grid's particles leave a grain in the height of a
  *       few hundredths of a node, which a surface traced exactly would turn into a speckle of light that changes every
  *       step; the waves are wider than the blur.</li>
@@ -65,9 +67,12 @@ import static dev.supirvast.vastir.build.Body.v;
  *       no grid. Each is bent once per colour, by water's index for red, green and blue, and goes on to the floor,
  *       where it adds its share to the four texels around it with integer atomics. It carries what Fresnel lets in,
  *       the light the tilted facet catches over its share of the floor, and what the water absorbs on the way down.
- *       A photon whose way from the sun or to the floor crosses the solid is not counted: the solid's shadow.</li>
+ *       A photon whose way from the sun crosses the solid is not counted: the solid's shadow. One that meets the solid
+ *       on its way down lands on the face it meets instead of the floor, in that face's map, each colour where its own
+ *       bend takes it.</li>
  *   <li><b>Resolved</b>: the counts into light, where 1 is a floor in the open under the same sun, written after the
- *       grid.</li>
+ *       grid; the faces' counts likewise, where 1 is the open sun on a face square to it, after the run's parameters,
+ *       which are kept too so a picture knows where the solid was and the sun for the light it reads.</li>
  * </ol>
  *
  * <p>The light is sharp where the waves focus it, not where the grid is fine: a smooth surface over a floor past its
@@ -106,7 +111,18 @@ public final class Caustics implements AutoCloseable {
     private static final double SCALE = 2048;
 
     private static final int WORKGROUP = 64;
-    private static final int PARAM_WORDS = 4 + Flip3.SOLID_WORDS + 1;
+    /** The run's parameters: the sun, the dispersion, the solid as {@link Flip3#solid} has it, and whether there is one. */
+    static final int PARAM_WORDS = 4 + Flip3.SOLID_WORDS + 1;
+    /** The words the parameters are kept in, beside the light: a whole number of four. */
+    static final int PARAM_SLOT = (PARAM_WORDS + 3) / 4 * 4;
+
+    /** Texels along a side of each of the solid's six faces' maps. */
+    static final int FACE = 32;
+
+    /** A column's height where the solid covers it, which the smoothing fills from the water around. */
+    private static final double COVERED = -1;
+    /** How far past the solid's faces, in nodes, a column's crossing still counts as the solid's: half a node. */
+    private static final double COVERED_MARGIN = 0.5;
 
     private final Accelerator accelerator;
     private final int nx;
@@ -119,6 +135,7 @@ public final class Caustics implements AutoCloseable {
     private final ResidentBuffer heights;
     private final ResidentBuffer smooth;
     private final ResidentBuffer counts;
+    private final ResidentBuffer faceCounts;
     private final ResidentBuffer shown;
     private final List<KernelHandle> kernels = new ArrayList<>();
     private final DispatchSequence sequence;
@@ -144,30 +161,47 @@ public final class Caustics implements AutoCloseable {
         heights = accelerator.allocate(F32, columns);
         smooth = accelerator.allocate(F32, columns);
         counts = accelerator.allocate(I32, texels);
+        int faceTexels = 3 * 6 * FACE * FACE;
+        faceCounts = accelerator.allocate(I32, faceTexels);
         shown = accelerator.allocate(F32, words(nx, ny, nz, map));
 
         KernelHandle surface = register(heightsKernel(restMass), List.of(
                 column("gm", 0, F32, nx * ny * nz), column("height", 1, F32, columns),
-                column("shown", 2, F32, words(nx, ny, nz, map))));
+                column("shown", 2, F32, words(nx, ny, nz, map)), column("params", 3, F32, PARAM_WORDS)));
         KernelHandle blur = register(smoothKernel(), List.of(
                 column("height", 0, F32, columns), column("smooth", 1, F32, columns)));
         KernelHandle clear = register(clearKernel(), List.of(column("count", 0, I32, texels)));
+        KernelHandle clearFaces = register(clearKernel(), List.of(column("count", 0, I32, faceTexels)));
         KernelHandle trace = register(photonKernel(), List.of(
                 column("smooth", 0, F32, columns), column("params", 1, F32, PARAM_WORDS),
-                column("count", 2, I32, texels)));
+                column("count", 2, I32, texels), column("faceCount", 3, I32, faceTexels)));
         KernelHandle resolve = register(resolveKernel(), List.of(
                 column("count", 0, I32, texels), column("shown", 1, F32, words(nx, ny, nz, map))));
+        KernelHandle resolveFaces = register(faceResolveKernel(), List.of(
+                column("faceCount", 0, I32, faceTexels), column("params", 1, F32, PARAM_WORDS),
+                column("shown", 2, F32, words(nx, ny, nz, map))));
         sequence = accelerator.sequence()
-                .dispatch(surface, List.of(mass, heights, shown), columns)
+                .dispatch(surface, List.of(mass, heights, shown, params), columns)
                 .dispatch(blur, List.of(heights, smooth), columns)
                 .dispatch(clear, List.of(counts), texels)
-                .dispatch(trace, List.of(smooth, params, counts), photons * photons)
+                .dispatch(clearFaces, List.of(faceCounts), faceTexels)
+                .dispatch(trace, List.of(smooth, params, counts, faceCounts), photons * photons)
                 .dispatch(resolve, List.of(counts, shown), texels)
+                .dispatch(resolveFaces, List.of(faceCounts, params, shown), faceTexels)
                 .build();
     }
 
-    /** The words a step takes kept with its light: the grid, then three maps of {@code map × map}. */
+    /**
+     * The words a step takes kept with its light: the grid; three maps of {@code map × map}, red's, green's, blue's;
+     * the run's parameters in {@link #PARAM_SLOT} words; then the solid's faces, {@code FACE × FACE} texels each, six
+     * faces (−x, +x, −y, +y, −z, +z, in its own frame) a channel, three channels.
+     */
     public static int words(int nx, int ny, int nz, int map) {
+        return paramsOffset(nx, ny, nz, map) + PARAM_SLOT + 3 * 6 * FACE * FACE;
+    }
+
+    /** Where the run's parameters are kept, after the grid and the floor's maps. */
+    static int paramsOffset(int nx, int ny, int nz, int map) {
         return nx * ny * nz + 3 * map * map;
     }
 
@@ -222,6 +256,20 @@ public final class Caustics implements AutoCloseable {
         return out;
     }
 
+    /** The solid's faces' light as the last run left it, in the order {@link #words} keeps it: a readback, for tests. */
+    float[] faceLight() {
+        if (last != null) {
+            last.await();
+        }
+        int[] words = shown.read();
+        int offset = paramsOffset(nx, ny, nz, map) + PARAM_SLOT;
+        float[] out = new float[words.length - offset];
+        for (int k = 0; k < out.length; k++) {
+            out[k] = Float.intBitsToFloat(words[offset + k]);
+        }
+        return out;
+    }
+
     /** A keeper of what {@link #run} leaves, grid and light, in {@code feed}: a step of {@link #words} words. */
     public FeedKeeper keeper(Feed feed) {
         return FeedKeeper.beside(accelerator, shown, feed);
@@ -237,7 +285,7 @@ public final class Caustics implements AutoCloseable {
         for (KernelHandle kernel : kernels) {
             accelerator.release(kernel);
         }
-        for (ResidentBuffer buffer : List.of(params, heights, smooth, counts, shown)) {
+        for (ResidentBuffer buffer : List.of(params, heights, smooth, counts, faceCounts, shown)) {
             buffer.close();
         }
     }
@@ -263,6 +311,7 @@ public final class Caustics implements AutoCloseable {
         Buffer gm = new Buffer("gm", 0, F32);
         Buffer height = new Buffer("height", 1, F32);
         Buffer kept = new Buffer("shown", 2, F32);
+        Buffer param = new Buffer("params", 3, F32);
         double iso = 0.5 * restMass;
         Body b = new Body();
         LocalVar c = b.let("c", new Expr.InvocationId());
@@ -284,12 +333,23 @@ public final class Caustics implements AutoCloseable {
                 l.set(below, v(here));
                 l.set(j, add(v(j), i(1)));
             });
-            t.store(height, v(c), max(v(top), f(LINING)));
+            LocalVar surface = t.let("surface", max(v(top), f(LINING)));
+            // Where the solid is in the water, the crossing a column finds is the solid's underside, not a surface:
+            // marked, for the smoothing to fill from the water around.
+            Box box = Box.load(t, param, 4);
+            t.when(and(gt(load(param, i(PARAM_WORDS - 1)), f(0.5)),
+                    box.contains(t, "in", toFloat(v(col)), v(surface), toFloat(v(row)), COVERED_MARGIN)),
+                    s -> s.set(surface, f(COVERED)));
+            t.store(height, v(c), v(surface));
         });
         return new Function("causticsHeights", new Type.FunctionType(Type.VOID, List.of()), b.finish());
     }
 
-    /** One invocation a column: a 3 × 3 binomial of the heights, the columns held inside the walls. */
+    /**
+     * One invocation a column: a 3 × 3 binomial of the heights, the columns held inside the walls, over the columns
+     * that are water's surface; a column the solid covers takes the mean of the surface within two columns of it,
+     * which carries the water's level in under the solid's edge, where a photon's bicubic reads it.
+     */
     private Function smoothKernel() {
         Buffer height = new Buffer("height", 0, F32);
         Buffer out = new Buffer("smooth", 1, F32);
@@ -299,16 +359,33 @@ public final class Caustics implements AutoCloseable {
         b.when(lt(v(c), i(nx * nz)), t -> {
             LocalVar col = t.let("col", toFloat(mod(v(c), i(nx))));
             LocalVar row = t.let("row", toFloat(div(v(c), i(nx))));
-            Expr sum = f(0);
-            for (int a = -1; a <= 1; a++) {
-                for (int d = -1; d <= 1; d++) {
+            LocalVar sum = t.let("sum", f(0));
+            LocalVar weight = t.let("weight", f(0));
+            LocalVar near = t.let("near", f(0));
+            LocalVar nearCount = t.let("nearCount", f(0));
+            for (int a = -2; a <= 2; a++) {
+                for (int d = -2; d <= 2; d++) {
                     Expr x = inside(add(v(col), f(a)), nx);
                     Expr z = inside(add(v(row), f(d)), nz);
-                    Expr h = load(height, toInt(add(mul(z, f(nx)), x)));
-                    sum = add(sum, mul(f(binomial[a + 1] * binomial[d + 1] / 16.0), h));
+                    LocalVar h = t.let("h" + (a + 2) + (d + 2), load(height, toInt(add(mul(z, f(nx)), x))));
+                    final boolean inner = Math.abs(a) <= 1 && Math.abs(d) <= 1;
+                    final double w = inner ? binomial[a + 1] * binomial[d + 1] / 16.0 : 0;
+                    t.when(gt(v(h), f(COVERED / 2)), s -> {
+                        s.set(near, add(v(near), v(h)));
+                        s.set(nearCount, add(v(nearCount), f(1)));
+                        if (inner) {
+                            s.set(sum, add(v(sum), mul(f(w), v(h))));
+                            s.set(weight, add(v(weight), f(w)));
+                        }
+                    });
                 }
             }
-            t.store(out, v(c), sum);
+            LocalVar centre = t.let("centre", load(height, v(c)));
+            LocalVar smoothed = t.let("smoothed", f(LINING));
+            t.when(gt(v(nearCount), f(0)), s -> s.set(smoothed, div(v(near), v(nearCount))));
+            t.when(and(gt(v(centre), f(COVERED / 2)), gt(v(weight), f(0))),
+                    s -> s.set(smoothed, div(v(sum), v(weight))));
+            t.store(out, v(c), v(smoothed));
         });
         return new Function("causticsSmooth", new Type.FunctionType(Type.VOID, List.of()), b.finish());
     }
@@ -326,6 +403,7 @@ public final class Caustics implements AutoCloseable {
         Buffer height = new Buffer("smooth", 0, F32);
         Buffer param = new Buffer("params", 1, F32);
         Buffer count = new Buffer("count", 2, I32);
+        Buffer faceCount = new Buffer("faceCount", 3, I32);
         double spanX = nx - 1 - 2 * LINING;
         double spanZ = nz - 1 - 2 * LINING;
         Body b = new Body();
@@ -407,11 +485,17 @@ public final class Caustics implements AutoCloseable {
                         f(map * LINING / spanZ + 0.5)));
                 LocalVar light = t.let(k + "light", mul(v(lit), new Expr.MathCall(MathFn.EXP, F32,
                         List.of(mul(f(-absorb), v(down))))));
-                if (ch == 1) {
-                    // The way down, once, by green's: the colours part by less than the solid's edge could show.
-                    t.when(and(gt(v(solid), f(0.5)), box.hits(t, "down", v(x), v(y), v(z), v(ux), v(uy), v(uz),
-                            v(down))), s -> s.set(light, f(0)));
-                }
+                // The way down, this colour's: a photon that meets the solid first lands on the face it meets, and
+                // not on the floor.
+                Box.Hit hit = box.enter(t, k + "down", v(x), v(y), v(z), v(ux), v(uy), v(uz));
+                Expr meets = and(and(gt(v(solid), f(0.5)), gt(hit.near(), f(0))),
+                        and(not(lt(hit.far(), hit.near())), lt(hit.near(), v(down))));
+                t.when(meets, s -> {
+                    LocalVar onFace = s.let(k + "onFace", mul(v(lit), new Expr.MathCall(MathFn.EXP, F32,
+                            List.of(mul(f(-absorb), hit.near())))));
+                    splatOnFace(s, k, faceCount, ch, box, hit, v(onFace));
+                    s.set(light, f(0));
+                });
                 Expr inMap = and(and(not(lt(v(mx), f(0))), lt(v(mx), f(map - 1))),
                         and(and(not(lt(v(mz), f(0))), lt(v(mz), f(map - 1))), gt(v(light), f(0))));
                 t.when(inMap, s -> {
@@ -434,6 +518,87 @@ public final class Caustics implements AutoCloseable {
             }
         });
         return new Function("causticsPhotons", new Type.FunctionType(Type.VOID, List.of()), b.finish());
+    }
+
+    /**
+     * A photon's {@code light} onto the face of the box it met: the face is the slab the hit point is farthest out on,
+     * for its size, and the texel is where on that face, along the next axis and the one after, bilinear.
+     */
+    private static void splatOnFace(Body b, String k, Buffer faceCount, int channel, Box box, Box.Hit hit,
+                                    Expr light) {
+        Expr[] half = box.half();
+        LocalVar[] at = new LocalVar[3];
+        LocalVar[] out = new LocalVar[3];
+        for (int a = 0; a < 3; a++) {
+            at[a] = b.let(k + "fa" + a, add(hit.r()[a], mul(hit.d()[a], hit.near())));
+            out[a] = b.let(k + "fo" + a, div(Body.abs(v(at[a])), half[a]));
+        }
+        Expr[] on = {
+                and(not(lt(v(out[0]), v(out[1]))), not(lt(v(out[0]), v(out[2])))),
+                and(lt(v(out[0]), v(out[1])), not(lt(v(out[1]), v(out[2])))),
+                and(lt(v(out[0]), v(out[2])), lt(v(out[1]), v(out[2])))};
+        LocalVar q = b.let(k + "fq", mul(light, f(SCALE)));
+        for (int a = 0; a < 3; a++) {
+            final int axis = a;
+            b.when(on[a], s -> {
+                String n = k + "f" + axis;
+                int ua = (axis + 1) % 3;
+                int va = (axis + 2) % 3;
+                LocalVar face = s.let(n + "face", f(2 * axis));
+                s.when(gt(v(at[axis]), f(0)), p -> p.set(face, f(2 * axis + 1)));
+                LocalVar mu = s.let(n + "u", Body.clamp(sub(mul(add(div(v(at[ua]), half[ua]), f(1)), f(FACE / 2.0)),
+                        f(0.5)), f(0), f(FACE - 1.001)));
+                LocalVar mv = s.let(n + "v", Body.clamp(sub(mul(add(div(v(at[va]), half[va]), f(1)), f(FACE / 2.0)),
+                        f(0.5)), f(0), f(FACE - 1.001)));
+                LocalVar cu = s.let(n + "cu", floor(v(mu)));
+                LocalVar cv = s.let(n + "cv", floor(v(mv)));
+                LocalVar au = s.let(n + "au", sub(v(mu), v(cu)));
+                LocalVar av = s.let(n + "av", sub(v(mv), v(cv)));
+                LocalVar base = s.let(n + "base", add(toInt(add(add(mul(v(face), f(FACE * FACE)),
+                        mul(v(cv), f(FACE))), v(cu))), i(channel * 6 * FACE * FACE)));
+                Expr[][] share = {
+                        {mul(sub(f(1), v(au)), sub(f(1), v(av))), mul(v(au), sub(f(1), v(av)))},
+                        {mul(sub(f(1), v(au)), v(av)), mul(v(au), v(av))}};
+                for (int r = 0; r < 2; r++) {
+                    for (int c = 0; c < 2; c++) {
+                        s.atomic(AtomicOp.ADD, faceCount, add(v(base), i(r * FACE + c)),
+                                toInt(add(mul(v(q), share[r][c]), f(0.5))));
+                    }
+                }
+            });
+        }
+    }
+
+    /**
+     * One invocation a texel of the box's faces: its count as light, where 1 is the open sun's on a face square to it,
+     * after the floor's maps and the run's parameters; and the first invocations copy those parameters, so a picture
+     * knows where the box stood and where the sun was for the light it reads.
+     */
+    private Function faceResolveKernel() {
+        Buffer count = new Buffer("faceCount", 0, I32);
+        Buffer param = new Buffer("params", 1, F32);
+        Buffer kept = new Buffer("shown", 2, F32);
+        int paramsAt = paramsOffset(nx, ny, nz, map);
+        int facesAt = paramsAt + PARAM_SLOT;
+        double spanX = nx - 1 - 2 * LINING;
+        double spanZ = nz - 1 - 2 * LINING;
+        // A photon stands for this much of the floor; its light is over the sun's height, so a flat floor reads 1.
+        double photonArea = spanX * spanZ / ((double) photons * photons);
+        Body b = new Body();
+        LocalVar c = b.let("c", new Expr.InvocationId());
+        b.when(lt(v(c), i(PARAM_WORDS)), t -> t.store(kept, add(v(c), i(paramsAt)), load(param, v(c))));
+        b.when(lt(v(c), i(3 * 6 * FACE * FACE)), t -> {
+            LocalVar face = t.let("face", mod(div(v(c), i(FACE * FACE)), i(6)));
+            LocalVar axis = t.let("axis", div(v(face), i(2)));
+            // The face's two half extents across it: the next axis's and the one after's.
+            LocalVar hu = t.let("hu", load(param, add(i(4 + 7), mod(add(v(axis), i(1)), i(3)))));
+            LocalVar hv = t.let("hv", load(param, add(i(4 + 7), mod(add(v(axis), i(2)), i(3)))));
+            LocalVar texel = t.let("texel", max(mul(mul(v(hu), v(hv)), f(4.0 / (FACE * FACE))), f(1e-6)));
+            Expr light = mul(mul(toFloat(load(count, v(c))), f(photonArea / SCALE)),
+                    div(load(param, i(1)), v(texel)));
+            t.store(kept, add(v(c), i(facesAt)), light);
+        });
+        return new Function("causticsFaces", new Type.FunctionType(Type.VOID, List.of()), b.finish());
     }
 
     /** One invocation a texel: its count over a flat floor's under the open sun, after the grid. */
@@ -492,11 +657,17 @@ public final class Caustics implements AutoCloseable {
             return new Box(e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], e[8], e[9]);
         }
 
-        /** Whether the ray from {@code o} along {@code d} meets the box within {@code reach}: the slabs, in its frame. */
-        Expr hits(Body b, String name, Expr ox, Expr oy, Expr oz, Expr dx, Expr dy, Expr dz, Expr reach) {
+        /**
+         * Where the ray from {@code o} along {@code d} enters and leaves the box's slabs, in its frame: it meets the box
+         * where {@code near ≤ far}, at {@code r + near·d}, from outside where {@code near > 0}.
+         */
+        record Hit(Expr near, Expr far, Expr[] r, Expr[] d) {
+        }
+
+        Hit enter(Body b, String name, Expr ox, Expr oy, Expr oz, Expr dx, Expr dy, Expr dz) {
             Expr[] r = rotate(b, name + "r", sub(ox, cx), sub(oy, cy), sub(oz, cz));
             Expr[] d = rotate(b, name + "d", dx, dy, dz);
-            Expr[] half = {hx, hy, hz};
+            Expr[] half = half();
             Expr near = f(-1e9);
             Expr far = f(1e9);
             for (int a = 0; a < 3; a++) {
@@ -506,9 +677,29 @@ public final class Caustics implements AutoCloseable {
                 near = max(near, min(v(t1), v(t2)));
                 far = min(far, max(v(t1), v(t2)));
             }
-            LocalVar tNear = b.let(name + "near", near);
-            LocalVar tFar = b.let(name + "far", far);
-            return and(not(lt(v(tFar), max(v(tNear), f(0)))), lt(v(tNear), reach));
+            return new Hit(v(b.let(name + "near", near)), v(b.let(name + "far", far)), r, d);
+        }
+
+        /** Whether the ray from {@code o} along {@code d} meets the box within {@code reach}: the slabs, in its frame. */
+        Expr hits(Body b, String name, Expr ox, Expr oy, Expr oz, Expr dx, Expr dy, Expr dz, Expr reach) {
+            Hit hit = enter(b, name, ox, oy, oz, dx, dy, dz);
+            return and(not(lt(hit.far(), max(hit.near(), f(0)))), lt(hit.near(), reach));
+        }
+
+        Expr[] half() {
+            return new Expr[] {hx, hy, hz};
+        }
+
+        /** Whether the point {@code p} is inside the box grown by {@code margin} on every side. */
+        Expr contains(Body b, String name, Expr px, Expr py, Expr pz, double margin) {
+            Expr[] r = rotate(b, name + "r", sub(px, cx), sub(py, cy), sub(pz, cz));
+            Expr[] half = half();
+            Expr inside = null;
+            for (int a = 0; a < 3; a++) {
+                Expr within = lt(Body.abs(r[a]), add(half[a], f(margin)));
+                inside = inside == null ? within : and(inside, within);
+            }
+            return inside;
         }
 
         /** {@code v} into the box's frame: turned by the conjugate of its quaternion. */

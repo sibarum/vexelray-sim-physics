@@ -55,10 +55,12 @@ import java.util.List;
  * @param mass     {@code float mass(vec3)}, the grid sampler the field also calls; it must be in the module
  * @param light    {@code vec3 light(vec3)}, the floor's light under a point ({@link FluidField#light}), or null for a
  *                 floor lit evenly; it must be in the module
+ * @param bodyLight {@code vec4 bodyLight(vec3)}, the light on a body under the water ({@link FluidField#bodyLight}), or
+ *                  null for a body dimmed evenly by the water over it; it must be in the module
  * @param restMass the mass of a node of rest fluid
  * @param around   what the rays meet past the surface, or null
  */
-record WaterShading(Function mass, Function light, double restMass, int nx, int ny, int nz,
+record WaterShading(Function mass, Function light, Function bodyLight, double restMass, int nx, int ny, int nz,
                     SurfaceTechnique.Surroundings around) implements Shading {
 
     /** Samples into the water on the walk to what the refracted ray meets, and the farthest it reaches. */
@@ -201,7 +203,7 @@ record WaterShading(Function mass, Function light, double restMass, int nx, int 
         Expr seen = around == null ? null : b.bind("seen", new Expr.Call(around.trace(), List.of(under, into)));
         Expr reach = around == null ? tileAt : b.bind("reach", Ir.min(Ir.w(seen), tileAt));
         Expr behind = around == null ? tiles
-                : Ir.mix(tiles, Ir.mul(linear(Ir.xyz(seen)), underWater(b, Ir.add(under, Ir.scale(into, Ir.w(seen))),
+                : Ir.mix(tiles, Ir.mul(linear(Ir.xyz(seen)), relit(b, Ir.add(under, Ir.scale(into, Ir.w(seen))),
                         sun, sunUp)), Ir.broadcast(Ir.step(Ir.w(seen), Ir.sub(tileAt, Ir.f(lift))), Ir.V3));
 
         // How much water is between, in world units of rest fluid.
@@ -239,6 +241,25 @@ record WaterShading(Function mass, Function light, double restMass, int nx, int 
         Expr inside = Ir.step(farthest, Ir.f(0));
         Expr fraction = Ir.clamp(Ir.div(new Expr.Call(mass, List.of(at)), Ir.f(restMass)), Ir.f(0), Ir.f(1.5));
         return Ir.mul(fraction, inside);
+    }
+
+    /**
+     * What to make of the light a body's picture gave it at {@code at}, under the water, to have the water's: a factor
+     * on its linear colour. Its picture lit it with a share {@code a} from everywhere and the rest from the sun as the
+     * face's cosine to it, all as display values; under the water the share from everywhere comes through the water over
+     * it ({@link #underWater}), and the sun's is what {@link Caustics} landed on that face, waves and all. Without that
+     * light, the water over it dims the whole evenly.
+     */
+    private Expr relit(Bindings b, Expr at, Expr sun, double sunUp) {
+        Expr through = b.bind("overBody", underWater(b, at, sun, sunUp));
+        if (bodyLight == null) {
+            return through;
+        }
+        double a = around.ambient();
+        Expr onFace = b.bind("onFace", new Expr.Call(bodyLight, List.of(at)));
+        Expr wet = Ir.add(Ir.scale(through, Ir.f(a)), Ir.scale(Ir.xyz(onFace), Ir.f(1 - a)));
+        Expr dry = Ir.add(Ir.f(a), Ir.mul(Ir.f(1 - a), Ir.w(onFace)));
+        return pow(Ir.div(Ir.max(wet, splat(0)), Ir.broadcast(dry, Ir.V3)), splat(2.2));
     }
 
     /**
