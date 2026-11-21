@@ -28,6 +28,7 @@ import dev.vexelray.sim.physics.demo.Messages.Kick;
 import dev.vexelray.sim.physics.demo.Messages.Light;
 import dev.vexelray.sim.physics.demo.Messages.Press;
 import dev.vexelray.sim.physics.demo.Messages.Report;
+import dev.vexelray.sim.physics.demo.Messages.Showing;
 import dev.vexelray.sim.physics.demo.Messages.Shown;
 import dev.vexelray.sim.physics.demo.Messages.Start;
 import dev.vexelray.sim.rigid.gui.RigidTechnique;
@@ -69,6 +70,10 @@ final class Screen implements AutoCloseable {
     private static final double FLIP = 16;
     /** How far the floor's light is bent apart by colour, as times water's own. */
     static final List<Double> DISPERSIONS = List.of(1.0, 10.0, 20.0, 40.0);
+    /** The water's nodes along each side offered: its particles go as the cube of it, and the step's cost with them. */
+    static final List<Integer> NODES = List.of(32, 40, 48, 56, 64);
+    /** How much of its pull a stretched particle keeps: 1 holds the water together like a strong surface tension. */
+    static final List<Double> COHESIONS = List.of(1.0, 0.3, 0.1, 0.0);
     private static final double WATER = 1000;
 
     enum Line { TIME, HEIGHT, FORCE, SPEED, COST, PROBLEM, KEYS }
@@ -78,6 +83,7 @@ final class Screen implements AutoCloseable {
     private final Sender<Clock> clock;
     private final Sender<Light> light;
     private final Sender<Kick> kick;
+    private final Sender<Showing> showing;
     private final Sender<Inspector.Values> told;
     private final Orbit orbit = new Orbit();
     private final Node canvas;
@@ -92,18 +98,22 @@ final class Screen implements AutoCloseable {
     private Hull hull = Physics.HULL;
     private double drop = 0.06;
     private double tilt = 0;
+    private int nodes = Physics.NODES;
+    private double cohesion = Physics.COHESION;
     private double dispersion = Physics.DISPERSION;
     private boolean paused;
     /** Which way the Push button shoves next: it goes back and forth. */
     private double pushing = 1;
 
     Screen(Gui gui, Keymap keys, TitleBar titleBar, Sender<Start> start, Sender<Clock> clock,
-           Sender<Light> light, Sender<Kick> kick, Sender<Inspector.Values> told, Sender<Press> press) {
+           Sender<Light> light, Sender<Kick> kick, Sender<Showing> showing, Sender<Inspector.Values> told,
+           Sender<Press> press) {
         this.gui = gui;
         this.start = start;
         this.clock = clock;
         this.light = light;
         this.kick = kick;
+        this.showing = showing;
         this.told = told;
         RigidTechnique.prepare(Shape.BOXES);
 
@@ -142,6 +152,10 @@ final class Screen implements AutoCloseable {
                         d -> d == 0 ? "touching the water" : String.format("%.0f cm above it", 100 * d)))
                 .add(new Pick<>("tilt", "Box", "Turned", TILTS,
                         d -> d == 0 ? "level" : String.format("%.0f°", d)))
+                .add(new Pick<>("nodes", "Water", "Particles", NODES,
+                        k -> String.format("%,d k", Physics.particles(k) / 1000)))
+                .add(new Pick<>("cohesion", "Water", "Holds together", COHESIONS,
+                        c -> c == 1 ? "fully" : c == 0 ? "not at all" : String.format("%.0f%%", 100 * c)))
                 .add(new Pick<>("dispersion", "Light", "Colours parted", DISPERSIONS,
                         d -> d == 1 ? "water's own" : String.format("%.0f × water's", d)));
 
@@ -198,13 +212,13 @@ final class Screen implements AutoCloseable {
     @Subscribe
     public void opened(WindowOpened m) {
         told.send(new Inspector.Values(settings.address(), Map.of("hull", hull, "density", density, "drop", drop,
-                "tilt", tilt, "dispersion", dispersion)));
+                "tilt", tilt, "nodes", nodes, "cohesion", cohesion, "dispersion", dispersion)));
         clock.send(new Clock(false));
         letGo();
     }
 
     private void letGo() {
-        start.send(new Start(density * WATER, hull, drop, tilt));
+        start.send(new Start(density * WATER, hull, drop, tilt, nodes, cohesion));
     }
 
     /** A key. */
@@ -260,6 +274,8 @@ final class Screen implements AutoCloseable {
             case "density" -> density = (Double) e.value();
             case "drop" -> drop = (Double) e.value();
             case "tilt" -> tilt = (Double) e.value();
+            case "nodes" -> nodes = (Integer) e.value();
+            case "cohesion" -> cohesion = (Double) e.value();
             case "dispersion" -> {
                 dispersion = (Double) e.value();
                 light.send(new Light(dispersion));
@@ -302,6 +318,7 @@ final class Screen implements AutoCloseable {
             view.close();
         }
         view = made;
+        showing.send(new Showing(s.id()));                          // the water's feeds before this one may go
     }
 
     /** The readings. */

@@ -39,6 +39,17 @@
         a tenth of a second later, and a spin of 8 rad/s about a plank's length dies by 7°. Some of that is added mass
         and drag; how much is the solid's nodes taking the water with them, as a no-slip wall, would want a test
         against a known added mass. The shoves are sized to show past it (`Screen.TOSS` and the rest).
+      - **The water looks thick** (2026-11-20). Two causes found, each now a choice in the demo:
+        - *It held together as if its surface tension were strong*: `J·p = B·(1 − J)` pulls a stretched particle back as
+          hard as a squeezed one pushes. `Flip3.params`' `cohesion` keeps a share of that pull; the demo keeps 10%. A
+          cube dropped from 35 cm lands on 206 N of water fully held and 60 N with none; but less pull leaves the water
+          lower after a splash (the box 7.8, 10.3 and 13.9 mm under at 6 s, fully, 10% and none), as a stretched
+          particle has nothing bringing its `J` back. A `J` let go toward rest where it is stretched might keep both.
+        - *The grid is coarse*: at 40 nodes a cell is 2.56 cm. At 64 the ripples sharpen and the cube plunges 6 cm
+          deeper, but a world step is 105 ms, 16% of real time.
+        Still left: **no spray at any size**. The picture is the grid's masses, smoothed once (`de1db95`), so a few
+        particles thrown clear make no drop; spray would need the particles drawn where the grid is thin.
+      - **The settings panel scrolls** since the water's two rows: the light's is under the fold at the first size.
       - **No native image and no installer**: vexelray-dist ships the fluid and rigid demos, not this one.
       - **The box's picture does not blend between steps**: its `alpha` param stays at zero, a millisecond behind,
         which shows nothing at 60 Hz but would at a slower exchange. The water's trace of it

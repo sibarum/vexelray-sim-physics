@@ -15,11 +15,12 @@ final class Messages {
     /**
      * Start again: the water still, and a box of {@code hull}'s size let go above it, at {@code density} kilograms a
      * cubic metre, its lowest corner {@code drop} metres above the surface, turned {@code tilt} degrees about the axis
-     * across the tank's depth. A sample.
+     * across the tank's depth. The water is {@code nodes} along each side, its particles eight a cell, and a stretched
+     * particle keeps {@code cohesion} of its pull (Flip3's params). A sample.
      */
     static final Topic<Start> START_TOPIC = Topic.state(Start.class);
 
-    record Start(double density, Hull hull, double drop, double tilt) {
+    record Start(double density, Hull hull, double drop, double tilt, int nodes, double cohesion) {
     }
 
     /** The box's sizes offered: its half-extents, in metres. */
@@ -78,12 +79,19 @@ final class Messages {
     }
 
     /**
-     * Where the picture is kept, once: the water's grid of node masses in {@code water}, {@code nodes} along each side
-     * of a box {@code width} metres across, with the light on its floor after it, {@code light} texels a side, and the box's step in {@code box}. An edge.
+     * Where the picture is kept, once a generation: the water's grid of node masses in {@code water}, {@code nodes}
+     * along each side of a box {@code width} metres across, with the light on its floor after it, {@code light} texels
+     * a side, and the box's step in {@code box}. A new generation comes when the water's nodes change. An edge.
      */
     static final Topic<Shown> SHOWN_TOPIC = Topic.edge(Shown.class);
 
-    record Shown(Feed water, Feed box, int nodes, int light, double width) {
+    record Shown(long id, Feed water, Feed box, int nodes, int light, double width) {
+    }
+
+    /** The window draws generation {@code id} now, so the water's feeds before it may close. An edge. */
+    static final Topic<Showing> SHOWING_TOPIC = Topic.edge(Showing.class);
+
+    record Showing(long id) {
     }
 
     /** The readings, the newest only. A sample. */

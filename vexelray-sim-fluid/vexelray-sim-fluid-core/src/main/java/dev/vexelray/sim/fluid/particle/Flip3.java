@@ -58,8 +58,8 @@ import static dev.supirvast.vastir.build.Body.v;
  */
 public final class Flip3 {
 
-    /** {@code [dt, gx, gy, gz, bulk, rho0, sigma]}, see {@link #params}. */
-    public static final int PARAM_COUNT = 7;
+    /** {@code [dt, gx, gy, gz, bulk, rho0, sigma, cohesion]}, see {@link #params}. */
+    public static final int PARAM_COUNT = 8;
 
     static final int DT = 0;
     static final int GX = 1;
@@ -68,6 +68,7 @@ public final class Flip3 {
     static final int BULK = 4;
     static final int RHO0 = 5;
     static final int SIGMA = 6;
+    static final int COHESION = 7;
 
     /** Particles are kept this far inside the box, as in {@link Flip#WALL}. */
     public static final float WALL = Flip.WALL;
@@ -101,11 +102,23 @@ public final class Flip3 {
      * second squared, which a step built with tension turns into a force at the interface. Zero is none.
      */
     public static int[] params(double dt, double gx, double gy, double gz, double bulk, double rho0, double sigma) {
-        if (!(dt > 0) || !(bulk >= 0) || !(rho0 > 0)) {
-            throw new IllegalArgumentException("dt > 0, bulk >= 0 and rho0 > 0, got dt " + dt + ", bulk " + bulk
-                    + ", rho0 " + rho0);
+        return params(dt, gx, gy, gz, bulk, rho0, sigma, 1);
+    }
+
+    /**
+     * As above, with {@code cohesion}: the share of the pressure's pull a stretched particle ({@code J > 1}) keeps, from
+     * 0 to 1. At 1, as the other overloads have it, a stretched particle pulls on its neighbours as hard as a squeezed
+     * one pushes ({@code J·p = B·(1 − J)} either way, as in {@code mpm88}), which holds the water together where it
+     * would part, as a strong surface tension would: a splash comes away in sheets and gobs, not drops. Below 1 the
+     * water parts more freely; squeezed, it pushes back as hard as ever.
+     */
+    public static int[] params(double dt, double gx, double gy, double gz, double bulk, double rho0, double sigma,
+                               double cohesion) {
+        if (!(dt > 0) || !(bulk >= 0) || !(rho0 > 0) || !(cohesion >= 0 && cohesion <= 1)) {
+            throw new IllegalArgumentException("dt > 0, bulk >= 0, rho0 > 0 and cohesion in [0, 1], got dt " + dt
+                    + ", bulk " + bulk + ", rho0 " + rho0 + ", cohesion " + cohesion);
         }
-        return new int[] {bits(dt), bits(gx), bits(gy), bits(gz), bits(bulk), bits(rho0), bits(sigma)};
+        return new int[] {bits(dt), bits(gx), bits(gy), bits(gz), bits(bulk), bits(rho0), bits(sigma), bits(cohesion)};
     }
 
     /** The largest stable step for sound speed {@code √(bulk/rho0)} and flow up to {@code speed}, as {@link Flip#stableStep}. */
@@ -219,9 +232,12 @@ public final class Flip3 {
             for (int a = 0; a < 9; a++) {
                 c[a] = t.let("c", load(affine.get(a), v(p)));
             }
-            // 4 · dt · V₀ · J · p, with V₀ = m/ρ₀ and J·p = B·(1 − J).
+            // 4 · dt · V₀ · J · p, with V₀ = m/ρ₀ and J·p = B·(1 − J) squeezed, and the cohesion's share of it stretched.
+            LocalVar give = t.let("give", sub(f(1), load(volume, v(p))));
+            LocalVar held = t.let("held", add(max(v(give), f(0)),
+                    mul(load(params, i(COHESION)), min(v(give), f(0)))));
             LocalVar s = t.let("s", mul(mul(f(4), mul(load(params, i(DT)), div(v(m), load(params, i(RHO0))))),
-                    mul(load(params, i(BULK)), sub(f(1), load(volume, v(p))))));
+                    mul(load(params, i(BULK)), v(held))));
             LocalVar[] stress = null;
             if (plastic) {
                 LocalVar current = t.let("vol", mul(div(v(m), load(params, i(RHO0))), load(volume, v(p))));

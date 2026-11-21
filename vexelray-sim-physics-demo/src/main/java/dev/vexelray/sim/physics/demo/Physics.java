@@ -20,6 +20,7 @@ import dev.vexelray.sim.physics.demo.Messages.Kick;
 import dev.vexelray.sim.physics.demo.Messages.Light;
 import dev.vexelray.sim.physics.demo.Messages.Next;
 import dev.vexelray.sim.physics.demo.Messages.Report;
+import dev.vexelray.sim.physics.demo.Messages.Showing;
 import dev.vexelray.sim.physics.demo.Messages.Shown;
 import dev.vexelray.sim.physics.demo.Messages.Start;
 import dev.vexelray.sim.physics.gui.CoupledBoxes;
@@ -31,7 +32,9 @@ import dev.vexelray.sim.rigid.gui.RigidTechnique;
 import sibarum.atchung.Sender;
 
 import java.time.Duration;
+import java.util.Map;
 import java.util.Random;
+import java.util.TreeMap;
 
 /**
  * The physics, on a lane of its own: water (vexelray-sim-fluid's three-dimensional MLS-MPM) and a box
@@ -55,15 +58,29 @@ public final class Physics implements AutoCloseable {
     static final int MOST_BEHIND = 2;
     private static final int REPORT_EVERY = 3;
 
-    /** Nodes along each side of the water's box, which is a metre across. */
-    static final int N = 40;
-    static final double CELL = 1.0 / (N - 1);
-    static final double WIDTH = (N - 1) * CELL;
+    /** Nodes along each side of the water's box at first, before the window has said how many. */
+    static final int NODES = 40;
+    /** The water's box, a metre across whatever its nodes. */
+    static final double WIDTH = 1;
     private static final double G = 9.81;
     private static final double WATER = 1000;
     private static final int PPC = 8;
-    /** The water's depth at rest, in cells. */
-    private static final int DEPTH = 14;
+    /** The water's depth at rest, in metres: 14 cells at 40 nodes. */
+    private static final double DEPTH = 14.0 / (NODES - 1);
+    /** The share of its pull a stretched particle keeps at first: as {@link Screen} starts it. */
+    static final double COHESION = 0.1;
+
+    /**
+     * The water's particles at {@code nodes} along each side: eight a cell, filling the box inside its walls to
+     * {@link #DEPTH}.
+     */
+    static int particles(int nodes) {
+        return (nodes - 3) * (nodes - 3) * depthCells(nodes) * PPC;
+    }
+
+    private static int depthCells(int nodes) {
+        return (int) Math.round(DEPTH * (nodes - 1) / WIDTH);
+    }
     /** The box at first, before the window has said which: as {@link Screen} starts it. */
     static final Hull HULL = Hull.SLAB;
     /** How often the water and the box exchange a solid and a load, in seconds. */
@@ -93,8 +110,15 @@ public final class Physics implements AutoCloseable {
     private FeedKeeper boxKeeper;
     private Feed waterFeed;
     private Feed boxFeed;
+    /** Each picture generation's feeds, kept until the window says it draws a later one ({@link Showing}). */
+    private final TreeMap<Long, Feed> generations = new TreeMap<>();
+    private long generation;
+    private int n;
+    private double cell;
+    private int depth;
     private double dt;
     private int particles;
+    private double cohesion = COHESION;
     private double density = 0.5 * WATER;
     private Hull hull = HULL;
     private double dispersion = DISPERSION;
@@ -126,7 +150,8 @@ public final class Physics implements AutoCloseable {
 
     /**
      * The water still and the box let go above it: the simulations, their feeds and the coupling made the first time, on
-     * this lane, which takes a while; every time after, the water put back and settled, and the box let go again.
+     * this lane, which takes a while, and again whenever the water's nodes change; every time after, the water put back
+     * and settled, and the box let go again.
      */
     @Subscribe
     public void start(Start s) {
@@ -135,8 +160,9 @@ public final class Physics implements AutoCloseable {
         }
         density = s.density();
         hull = s.hull();
-        if (water == null) {
-            make();
+        cohesion = s.cohesion();
+        if (water == null || s.nodes() != n) {
+            make(s.nodes());
         }
         water.load(particles(), new float[3][particles], mass(), waterParams());
         fluid.solid(Solid.resting(0, 0, 0, 0, 0, 0));                 // nothing in the water while it settles
@@ -235,26 +261,55 @@ public final class Physics implements AutoCloseable {
         }
     }
 
-    /** The water, the box, the coupling and the two feeds, once, told to the window. */
-    private void make() {
-        particles = particles()[0].length;
-        water = new ParticleSimulation3(ParticleSimulation3.prepareWithSolid(context, N, N, N, particles));
-        double gNodes = G / CELL;
-        double fall = Math.sqrt(2 * gNodes * DEPTH);
+    /**
+     * The water at {@code nodes} along each side, the coupling and the water's feed, a new generation told to the window;
+     * the box and its feed the first time only. The water before goes at once; its feed once the window draws the new
+     * one ({@link #showing}).
+     */
+    private void make(int nodes) {
+        if (waterKeeper != null) {
+            waterKeeper.close();
+            caustics.close();
+            water.close();
+        }
+        n = nodes;
+        cell = WIDTH / (n - 1);
+        depth = depthCells(n);
+        particles = particles(n);
+        water = new ParticleSimulation3(ParticleSimulation3.prepareWithSolid(context, n, n, n, particles));
+        double fall = fall();
         dt = Flip3.stableStep(5 * fall * 5 * fall, 1, 2.5 * fall, 0.3);
-        fluid = new CoupledWater(water, dt, CELL, WATER, 1);
-        box = new BoxSimulation(context, new BoxStep(1, 1));
+        fluid = new CoupledWater(water, dt, cell, WATER, 1);
+        if (box == null) {
+            box = new BoxSimulation(context, new BoxStep(1, 1));
+        }
         coupling = new Coupling(fluid, new CoupledBoxes(box, Physics::boxParams), 0, EXCHANGE);
         caustics = water.caustics(1, Caustics.MAP, Caustics.PHOTONS);
         waterFeed = feeds.buffers(SLOTS, FeedKeeper.bytes(caustics.words()), writer);
         waterKeeper = caustics.keeper(waterFeed);
-        // The box's picture is its shown buffer; start it once so the buffer is there to keep from.
-        box.start(new float[1], new float[1], new float[1], new float[1], new float[1], new float[1], new float[3][1],
-                new float[][] {{0}, {0}, {0}, {1}}, half(hull),
-                new float[] {Boxes.BOX_SHAPE}, new float[] {1}, boxParams(coupling.interval()));
-        boxFeed = feeds.buffers(SLOTS, FeedKeeper.bytes(box.shownWords()), writer);
-        boxKeeper = FeedKeeper.beside(box.accelerator(), box.shown(), boxFeed);
-        shown.send(new Shown(waterFeed, boxFeed, N, caustics.map(), WIDTH));
+        generations.put(++generation, waterFeed);
+        if (boxFeed == null) {
+            // The box's picture is its shown buffer; start it once so the buffer is there to keep from.
+            box.start(new float[1], new float[1], new float[1], new float[1], new float[1], new float[1],
+                    new float[3][1], new float[][] {{0}, {0}, {0}, {1}}, half(hull),
+                    new float[] {Boxes.BOX_SHAPE}, new float[] {1}, boxParams(coupling.interval()));
+            boxFeed = feeds.buffers(SLOTS, FeedKeeper.bytes(box.shownWords()), writer);
+            boxKeeper = FeedKeeper.beside(box.accelerator(), box.shown(), boxFeed);
+        }
+        shown.send(new Shown(generation, waterFeed, boxFeed, n, caustics.map(), WIDTH));
+    }
+
+    /** The window draws generation {@code id} now: the water's feeds before it are closed, as nothing will show them. */
+    @Subscribe
+    public void showing(Showing s) {
+        Map<Long, Feed> older = generations.headMap(s.id(), false);
+        older.values().forEach(Feed::close);
+        older.clear();
+    }
+
+    /** The fastest the water can fall from its depth, in node spacings a second: what its stiffness is sized from. */
+    private double fall() {
+        return Math.sqrt(2 * (G / cell) * depth);
     }
 
     /**
@@ -263,7 +318,7 @@ public final class Physics implements AutoCloseable {
      */
     private void keep() {
         Solid s = coupling.solid() != null ? coupling.solid() : box.solid(0);
-        caustics.run(SUN[0], SUN[1], SUN[2], dispersion, s, CELL);
+        caustics.run(SUN[0], SUN[1], SUN[2], dispersion, s, cell);
         long now = System.nanoTime();
         waterKeeper.keep(now);
         boxKeeper.keep(now);
@@ -301,10 +356,10 @@ public final class Physics implements AutoCloseable {
      */
     private double expected() {
         if (density >= WATER) {
-            return Flip3.WALL * CELL + hull.hy;                     // it sinks to the water's floor
+            return Flip3.WALL * cell + hull.hy;                     // it sinks to the water's floor
         }
         double draft = density / WATER * 2 * hull.hy;
-        double floor = (N - 3) * CELL * (N - 3) * CELL;
+        double floor = (n - 3) * cell * (n - 3) * cell;
         return surface() + draft * 4 * hull.hx * hull.hz / floor - draft + hull.hy;
     }
 
@@ -317,8 +372,8 @@ public final class Physics implements AutoCloseable {
     }
 
     /** The water's surface at rest, in metres above the floor. */
-    private static double surface() {
-        return (Flip3.WALL + DEPTH) * CELL;
+    private double surface() {
+        return (Flip3.WALL + depth) * cell;
     }
 
     private static int[] boxParams(double h) {
@@ -326,19 +381,18 @@ public final class Physics implements AutoCloseable {
     }
 
     private int[] waterParams() {
-        double gNodes = G / CELL;
-        double fall = Math.sqrt(2 * gNodes * DEPTH);
-        return Flip3.params(dt, 0, -gNodes, 0, 25 * fall * fall, 1);
+        double fall = fall();
+        return Flip3.params(dt, 0, -G / cell, 0, 25 * fall * fall, 1, 0, cohesion);
     }
 
-    /** The water at rest: eight particles a cell, jittered, filling the box to {@link #DEPTH} cells. */
-    private static float[][] particles() {
-        int inside = N - 3;
-        float[][] at = new float[3][inside * DEPTH * inside * PPC];
+    /** The water at rest: eight particles a cell, jittered, filling the box to {@link #DEPTH}. */
+    private float[][] particles() {
+        int inside = n - 3;
+        float[][] at = new float[3][particles];
         Random random = new Random(1);
         int p = 0;
         for (int layer = 0; layer < inside; layer++) {
-            for (int row = 0; row < DEPTH; row++) {
+            for (int row = 0; row < depth; row++) {
                 for (int col = 0; col < inside; col++) {
                     for (int s = 0; s < PPC; s++, p++) {
                         at[0][p] = Flip3.WALL + col + octant(s, 0, random);
@@ -372,7 +426,7 @@ public final class Physics implements AutoCloseable {
         if (water != null) {
             water.close();
             box.close();
-            waterFeed.close();
+            generations.values().forEach(Feed::close);
             boxFeed.close();
         }
         if (context != null) {
