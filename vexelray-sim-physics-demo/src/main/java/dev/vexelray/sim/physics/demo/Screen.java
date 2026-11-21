@@ -23,6 +23,8 @@ import dev.vexelray.sim.core.gui.Pick;
 import dev.vexelray.sim.fluid.gui.SurfaceTechnique;
 import dev.vexelray.sim.physics.demo.Messages.Act;
 import dev.vexelray.sim.physics.demo.Messages.Clock;
+import dev.vexelray.sim.physics.demo.Messages.Hull;
+import dev.vexelray.sim.physics.demo.Messages.Kick;
 import dev.vexelray.sim.physics.demo.Messages.Light;
 import dev.vexelray.sim.physics.demo.Messages.Press;
 import dev.vexelray.sim.physics.demo.Messages.Report;
@@ -54,7 +56,17 @@ import java.util.Map;
 final class Screen implements AutoCloseable {
 
     /** The densities offered, as a share of the water's. */
-    static final List<Double> DENSITIES = List.of(0.25, 0.5, 0.75, 0.9);
+    static final List<Double> DENSITIES = List.of(0.25, 0.5, 0.75, 0.9, 1.5);
+    /** How far above the water the box's lowest corner is let go, in metres. */
+    static final List<Double> DROPS = List.of(0.0, 0.06, 0.2, 0.35);
+    /** How far the box is turned when let go, in degrees. */
+    static final List<Double> TILTS = List.of(0.0, 10.0, 30.0, 45.0);
+    /** The shoves, in metres a second and radians a second. */
+    private static final double DUNK = 2.0;
+    private static final double TOSS = 3.5;
+    private static final double PUSH = 1.2;
+    private static final double TWIRL = 10;
+    private static final double FLIP = 16;
     /** How far the floor's light is bent apart by colour, as times water's own. */
     static final List<Double> DISPERSIONS = List.of(1.0, 10.0, 20.0, 40.0);
     private static final double WATER = 1000;
@@ -65,6 +77,7 @@ final class Screen implements AutoCloseable {
     private final Sender<Start> start;
     private final Sender<Clock> clock;
     private final Sender<Light> light;
+    private final Sender<Kick> kick;
     private final Sender<Inspector.Values> told;
     private final Orbit orbit = new Orbit();
     private final Node canvas;
@@ -72,18 +85,25 @@ final class Screen implements AutoCloseable {
     private final Inspector settings;
     private final Button reset;
     private final Button pause;
+    private final Map<Act, Button> shoves = new EnumMap<>(Act.class);
     private final Map<Line, Node> lines = new EnumMap<>(Line.class);
     private TechniqueView view;
     private double density = 0.5;
+    private Hull hull = Physics.HULL;
+    private double drop = 0.06;
+    private double tilt = 0;
     private double dispersion = Physics.DISPERSION;
     private boolean paused;
+    /** Which way the Push button shoves next: it goes back and forth. */
+    private double pushing = 1;
 
     Screen(Gui gui, Keymap keys, TitleBar titleBar, Sender<Start> start, Sender<Clock> clock,
-           Sender<Light> light, Sender<Inspector.Values> told, Sender<Press> press) {
+           Sender<Light> light, Sender<Kick> kick, Sender<Inspector.Values> told, Sender<Press> press) {
         this.gui = gui;
         this.start = start;
         this.clock = clock;
         this.light = light;
+        this.kick = kick;
         this.told = told;
         RigidTechnique.prepare(Shape.BOXES);
 
@@ -103,14 +123,32 @@ final class Screen implements AutoCloseable {
         gui.landmark("transport.reset", reset.node());
         gui.landmark("transport.pause", pause.node());
         Node transport = gui.row().width(Length.FILL).gap(DemoLook.GAP).children(reset.node(), pause.node());
-        settings = new Inspector(gui).name("settings").add(new Pick<>("density", "Box", "Density", DENSITIES,
-                d -> String.format("%.2f of water", d)))
+        java.util.List<Node> shoveButtons = new java.util.ArrayList<>();
+        for (Act act : new Act[] {Act.DUNK, Act.TOSS, Act.PUSH, Act.TWIRL}) {
+            String name = act.name().toLowerCase(java.util.Locale.ROOT);
+            Button b = new Button(gui, name.substring(0, 1).toUpperCase(java.util.Locale.ROOT) + name.substring(1))
+                    .name("shove." + name);
+            b.node().width(Length.grow(1f));
+            gui.landmark("shove." + name, b.node());
+            shoves.put(act, b);
+            shoveButtons.add(b.node());
+        }
+        Node shoveRow = gui.row().width(Length.FILL).gap(DemoLook.GAP).children(shoveButtons.toArray(Node[]::new));
+        settings = new Inspector(gui).name("settings")
+                .add(new Pick<>("hull", "Box", "Shape", List.of(Hull.values()), h -> h.label))
+                .add(new Pick<>("density", "Box", "Density", DENSITIES,
+                        d -> d < 1 ? String.format("%.2f of water", d) : String.format("%.1f × water: sinks", d)))
+                .add(new Pick<>("drop", "Box", "Let go", DROPS,
+                        d -> d == 0 ? "touching the water" : String.format("%.0f cm above it", 100 * d)))
+                .add(new Pick<>("tilt", "Box", "Turned", TILTS,
+                        d -> d == 0 ? "level" : String.format("%.0f°", d)))
                 .add(new Pick<>("dispersion", "Light", "Colours parted", DISPERSIONS,
                         d -> d == 1 ? "water's own" : String.format("%.0f × water's", d)));
 
         Node about = gui.text("A box let go above still water. The water and the box are two simulations that do not know "
                         + "each other; every two milliseconds the box tells the water where it is, and the water tells the box "
-                        + "what it did to it. It settles where Archimedes says: under by its density's share of its height.")
+                        + "what it did to it. Floating level, it settles where Archimedes says: under by its density's share "
+                        + "of its height. Shove it and watch the water push back.")
                 .width(Length.FILL).font(DemoLook.UI).textSize(DemoLook.LABEL).textColor(gui.theme().color(Role.DIM));
         Node[] readings = new Node[Line.values().length];
         for (Line line : Line.values()) {
@@ -123,14 +161,15 @@ final class Screen implements AutoCloseable {
             lines.put(line, node);
             readings[line.ordinal()] = node;
         }
-        lines.get(Line.KEYS).text("Space pause · R let go again · drag to turn · wheel to zoom");
+        lines.get(Line.KEYS).text("Space pause · R let go again · ↓ dunk · ↑ toss · ← → push · T twirl · F flip · "
+                + "drag to turn · wheel to zoom");
         Node heading = gui.text("Readings").font(DemoLook.UI).textSize(DemoLook.HEADING)
                 .textColor(gui.theme().color(Role.INK));
         Node panel = gui.column().direction(Direction.COLUMN)
                 .width(Length.rem(26)).height(Length.FILL)
                 .gap(DemoLook.GAP).padding(DemoLook.WIDE, DemoLook.WIDE)
                 .background(gui.theme().color(Role.PANEL))
-                .children(transport, settings.node(), about, heading,
+                .children(transport, shoveRow, settings.node(), about, heading,
                         gui.column().direction(Direction.COLUMN).width(Length.FILL).gap(DemoLook.TIGHT)
                                 .children(readings));
 
@@ -145,14 +184,27 @@ final class Screen implements AutoCloseable {
 
         keys.action("physics.pause", "Pause, or run on", Shortcut.of(Key.SPACE)).sends(press, new Press(Act.PAUSE));
         keys.action("physics.reset", "Let the box go again", Shortcut.of(Key.R)).sends(press, new Press(Act.RESET));
+        keys.action("physics.dunk", "Push the box under", Shortcut.of(Key.DOWN)).sends(press, new Press(Act.DUNK));
+        keys.action("physics.toss", "Throw the box up", Shortcut.of(Key.UP)).sends(press, new Press(Act.TOSS));
+        keys.action("physics.left", "Push the box left", Shortcut.of(Key.LEFT)).sends(press, new Press(Act.PUSH_LEFT));
+        keys.action("physics.right", "Push the box right", Shortcut.of(Key.RIGHT))
+                .sends(press, new Press(Act.PUSH_RIGHT));
+        keys.action("physics.twirl", "Spin the box about its up", Shortcut.of(Key.T)).sends(press, new Press(Act.TWIRL));
+        keys.action("physics.flip", "Throw the box up, turning over", Shortcut.of(Key.F))
+                .sends(press, new Press(Act.FLIP));
     }
 
     /** The window is up, and the physics lane with it: the first start. */
     @Subscribe
     public void opened(WindowOpened m) {
-        told.send(new Inspector.Values(settings.address(), Map.of("density", density, "dispersion", dispersion)));
+        told.send(new Inspector.Values(settings.address(), Map.of("hull", hull, "density", density, "drop", drop,
+                "tilt", tilt, "dispersion", dispersion)));
         clock.send(new Clock(false));
-        start.send(new Start(density * WATER));
+        letGo();
+    }
+
+    private void letGo() {
+        start.send(new Start(density * WATER, hull, drop, tilt));
     }
 
     /** A key. */
@@ -164,30 +216,60 @@ final class Screen implements AutoCloseable {
                 pause.label(paused ? "Resume" : "Pause");
                 clock.send(new Clock(paused));
             }
-            case RESET -> start.send(new Start(density * WATER));
+            case RESET -> letGo();
+            case DUNK -> kick.send(new Kick(0, -DUNK, 0, 0, 0, 0));
+            case TOSS -> kick.send(new Kick(0, TOSS, 0, 0, 0, 0));
+            case PUSH -> {
+                kick.send(new Kick(pushing * PUSH, 0, 0, 0, 0, 0));
+                pushing = -pushing;
+            }
+            case PUSH_LEFT -> kick.send(new Kick(-PUSH, 0, 0, 0, 0, 0));
+            case PUSH_RIGHT -> kick.send(new Kick(PUSH, 0, 0, 0, 0, 0));
+            case TWIRL -> kick.send(new Kick(0, 0, 0, 0, TWIRL, 0));
+            case FLIP -> kick.send(new Kick(0, TOSS, 0, FLIP, 0, 0));
         }
     }
 
-    /** The transport's buttons. */
+    /** The transport's buttons, and the shoves'. */
     @Subscribe
     public void pressed(Button.Pressed b) {
         if (b.button().equals(reset.address())) {
             press(new Press(Act.RESET));
         } else if (b.button().equals(pause.address())) {
             press(new Press(Act.PAUSE));
+        } else {
+            shoves.forEach((act, button) -> {
+                if (b.button().equals(button.address())) {
+                    press(new Press(act));
+                }
+            });
         }
     }
 
-    /** The density, chosen: the box let go again at it. Or how far the floor's light is parted by colour. */
+    /**
+     * The box's shape, density, height or turn, chosen: the box let go again with it. Or how far the floor's light is
+     * parted by colour.
+     */
     @Subscribe
     public void edited(Inspector.Edited e) {
-        if (e.inspector().equals(settings.address()) && e.property().equals("density")) {
-            density = (Double) e.value();
-            start.send(new Start(density * WATER));
-        } else if (e.inspector().equals(settings.address()) && e.property().equals("dispersion")) {
-            dispersion = (Double) e.value();
-            light.send(new Light(dispersion));
+        if (!e.inspector().equals(settings.address())) {
+            return;
         }
+        switch (e.property()) {
+            case "hull" -> hull = (Hull) e.value();
+            case "density" -> density = (Double) e.value();
+            case "drop" -> drop = (Double) e.value();
+            case "tilt" -> tilt = (Double) e.value();
+            case "dispersion" -> {
+                dispersion = (Double) e.value();
+                light.send(new Light(dispersion));
+                return;
+            }
+            default -> {
+                return;
+            }
+        }
+        letGo();
     }
 
     /**
@@ -230,7 +312,8 @@ final class Screen implements AutoCloseable {
         lines.get(Line.HEIGHT).text(String.format("Box at %.1f cm · Archimedes says %.1f cm (%+.1f mm)",
                 100 * r.height(), 100 * r.expected(), 1000 * (r.height() - r.expected())));
         lines.get(Line.FORCE).text(String.format("Water lifts %.1f N · it weighs %.1f N", r.lift(), r.weight()));
-        lines.get(Line.SPEED).text(String.format("Moving %+.3f m/s · density %.0f kg/m³", r.speed(), r.density()));
+        lines.get(Line.SPEED).text(String.format("Moving %+.3f m/s · tilted %.0f° · density %.0f kg/m³", r.speed(),
+                r.tilt(), r.density()));
         lines.get(Line.COST).text(String.format("A world step %.1f ms of a 16.7 ms budget", r.stepMs()));
         lines.get(Line.PROBLEM).text(r.problem().isEmpty() ? " " : r.problem());
     }

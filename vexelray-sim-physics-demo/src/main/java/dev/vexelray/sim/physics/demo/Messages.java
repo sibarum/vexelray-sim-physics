@@ -12,10 +12,48 @@ final class Messages {
     private Messages() {
     }
 
-    /** Start again: the water still, the box let go above it, at {@code density} kilograms a cubic metre. A sample. */
+    /**
+     * Start again: the water still, and a box of {@code hull}'s size let go above it, at {@code density} kilograms a
+     * cubic metre, its lowest corner {@code drop} metres above the surface, turned {@code tilt} degrees about the axis
+     * across the tank's depth. A sample.
+     */
     static final Topic<Start> START_TOPIC = Topic.state(Start.class);
 
-    record Start(double density) {
+    record Start(double density, Hull hull, double drop, double tilt) {
+    }
+
+    /** The box's sizes offered: its half-extents, in metres. */
+    enum Hull {
+        SLAB(0.15, 0.08, 0.15, "Slab 30 cm"),
+        CUBE(0.10, 0.10, 0.10, "Cube 20 cm"),
+        RAFT(0.20, 0.04, 0.20, "Raft 40 cm"),
+        PLANK(0.25, 0.05, 0.08, "Plank 50 cm");
+
+        final double hx;
+        final double hy;
+        final double hz;
+        final String label;
+
+        Hull(double hx, double hy, double hz, String label) {
+            this.hx = hx;
+            this.hy = hy;
+            this.hz = hz;
+            this.label = label;
+        }
+
+        double volume() {
+            return 8 * hx * hy * hz;
+        }
+    }
+
+    /**
+     * A shove to the box while it runs: {@code (du, dv, dw)} added to its velocity, in metres a second, and
+     * {@code (dox, doy, doz)} to its angular velocity, in radians a second, both in the world's frame. An edge: every
+     * shove counts.
+     */
+    static final Topic<Kick> KICK_TOPIC = Topic.edge(Kick.class);
+
+    record Kick(double du, double dv, double dw, double dox, double doy, double doz) {
     }
 
     /**
@@ -58,6 +96,7 @@ final class Messages {
      * @param height    the box's centre above the floor, in metres
      * @param expected  where Archimedes puts it, floating at rest
      * @param speed     how fast it moves up or down, in metres a second
+     * @param tilt      how far its own up is from the world's, in degrees
      * @param lift      the water's force up on it, in newtons, over the last interval
      * @param weight    its weight, in newtons
      * @param density   its density, in kilograms a cubic metre
@@ -66,10 +105,10 @@ final class Messages {
      * @param exchanges the coupling's exchanges in a world step
      * @param problem   why there is no physics, or an empty string
      */
-    record Report(double time, double height, double expected, double speed, double lift, double weight,
+    record Report(double time, double height, double expected, double speed, double tilt, double lift, double weight,
                   double density, double keepingUp, double stepMs, int exchanges, String problem) {
 
-        static final Report NONE = new Report(0, 0, 0, 0, 0, 0, 0, 1, 0, 0, "");
+        static final Report NONE = new Report(0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, "");
     }
 
     /** A key or a button. An edge. */
@@ -78,5 +117,5 @@ final class Messages {
     record Press(Act act) {
     }
 
-    enum Act { PAUSE, RESET }
+    enum Act { PAUSE, RESET, DUNK, TOSS, PUSH, PUSH_LEFT, PUSH_RIGHT, TWIRL, FLIP }
 }

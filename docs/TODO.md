@@ -30,6 +30,15 @@
         the picture nor the compute queue the demo is lent costs anything measurable. Recording an exchange as one
         submission (namespaced buffers, above), the body's state and load passed on the device, would take the idle
         out; fewer particles a cell, as the fluid demo's control has it, would halve the water's share.
+      - **The box sinks lower the longer it runs**: untouched, the default slab is 17.7 mm under Archimedes' height at
+        12 s and 39 mm at 95 s, its lift equal to its weight all the while, so the water's surface is what falls (the
+        water compressing, or losing particles). `FloatingBoxTest`'s quarter cell is the first seconds only.
+      - **A box heavier than the water rests about 2 cm above the water's floor** (+21.7 mm at 6 s, lift equal to
+        weight): the water under it, held by the solid's nodes, is not squeezed out, or only slowly.
+      - **The water holds a box pulled out of it hard**: a 1.8 m/s throw (the demo's shoves, 2026-11-20) is 0.17 m/s
+        a tenth of a second later, and a spin of 8 rad/s about a plank's length dies by 7°. Some of that is added mass
+        and drag; how much is the solid's nodes taking the water with them, as a no-slip wall, would want a test
+        against a known added mass. The shoves are sized to show past it (`Screen.TOSS` and the rest).
       - **No native image and no installer**: vexelray-dist ships the fluid and rigid demos, not this one.
       - **The box's picture does not blend between steps**: its `alpha` param stays at zero, a millisecond behind,
         which shows nothing at 60 Hz but would at a slower exchange. The water's trace of it

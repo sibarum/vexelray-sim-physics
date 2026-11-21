@@ -15,6 +15,8 @@ import dev.vexelray.sim.fluid.gui.ParticleSimulation3;
 import dev.vexelray.sim.fluid.particle.Flip3;
 import dev.vexelray.sim.physics.Coupling;
 import dev.vexelray.sim.physics.demo.Messages.Clock;
+import dev.vexelray.sim.physics.demo.Messages.Hull;
+import dev.vexelray.sim.physics.demo.Messages.Kick;
 import dev.vexelray.sim.physics.demo.Messages.Light;
 import dev.vexelray.sim.physics.demo.Messages.Next;
 import dev.vexelray.sim.physics.demo.Messages.Report;
@@ -62,11 +64,8 @@ public final class Physics implements AutoCloseable {
     private static final int PPC = 8;
     /** The water's depth at rest, in cells. */
     private static final int DEPTH = 14;
-    /** The box: 30 cm square and 16 cm high, let go this far above the water. */
-    private static final double HX = 0.15;
-    private static final double HY = 0.08;
-    private static final double HZ = 0.15;
-    private static final double DROP = 0.06;
+    /** The box at first, before the window has said which: as {@link Screen} starts it. */
+    static final Hull HULL = Hull.SLAB;
     /** How often the water and the box exchange a solid and a load, in seconds. */
     private static final double EXCHANGE = 0.002;
     /** How long the water settles at the start, before the box is let go. */
@@ -97,6 +96,7 @@ public final class Physics implements AutoCloseable {
     private double dt;
     private int particles;
     private double density = 0.5 * WATER;
+    private Hull hull = HULL;
     private double dispersion = DISPERSION;
 
     private boolean paused;
@@ -120,7 +120,7 @@ public final class Physics implements AutoCloseable {
         this.problem = context == null
                 ? "No queue that computes on this GPU (" + queue.why() + "), so there is no physics to draw." : "";
         if (context == null) {
-            report.send(new Report(0, 0, 0, 0, 0, 0, 0, 1, 0, 0, problem));
+            report.send(new Report(0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, problem));
         }
     }
 
@@ -134,6 +134,7 @@ public final class Physics implements AutoCloseable {
             return;
         }
         density = s.density();
+        hull = s.hull();
         if (water == null) {
             make();
         }
@@ -141,11 +142,13 @@ public final class Physics implements AutoCloseable {
         fluid.solid(Solid.resting(0, 0, 0, 0, 0, 0));                 // nothing in the water while it settles
         fluid.advance((int) Math.round(SETTLE / dt));
         fluid.load(Solid.resting(0, 0, 0, 0, 0, 0), SETTLE);          // and nothing owed to it
-        double bodyMass = density * 8 * HX * HY * HZ;
-        box.start(new float[] {(float) (WIDTH / 2)}, new float[] {(float) (surface() + HY + DROP)},
+        // Turned about z, and raised so its lowest corner is the drop above the water.
+        double a = Math.toRadians(s.tilt());
+        double reach = hull.hx * Math.abs(Math.sin(a)) + hull.hy * Math.cos(a);
+        box.start(new float[] {(float) (WIDTH / 2)}, new float[] {(float) (surface() + reach + s.drop())},
                 new float[] {(float) (WIDTH / 2)}, new float[1], new float[1], new float[1], new float[3][1],
-                new float[][] {{0}, {0}, {0}, {1}}, new float[][] {{(float) HX}, {(float) HY}, {(float) HZ}},
-                new float[] {Boxes.BOX_SHAPE}, new float[] {(float) (1 / bodyMass)}, boxParams(coupling.interval()));
+                new float[][] {{0}, {0}, {(float) Math.sin(a / 2)}, {(float) Math.cos(a / 2)}}, half(hull),
+                new float[] {Boxes.BOX_SHAPE}, new float[] {(float) (1 / bodyMass())}, boxParams(coupling.interval()));
         // A new coupling, so its time starts again; the same simulations.
         coupling = new Coupling(fluid, new CoupledBoxes(box, Physics::boxParams), 0, EXCHANGE);
         steps = 0;
@@ -154,6 +157,27 @@ public final class Physics implements AutoCloseable {
         rebase();
         report(true);
         step(new Next());
+    }
+
+    /**
+     * A shove: the box started again where it is, as it is turned and moving, with the kick added to its velocity and
+     * spin. The water and the coupling's time go on; the load is told again at the next exchange.
+     */
+    @Subscribe
+    public void kick(Kick k) {
+        if (coupling == null) {
+            return;
+        }
+        Solid s = box.solid(0);
+        box.start(new float[] {(float) s.x()}, new float[] {(float) s.y()}, new float[] {(float) s.z()},
+                new float[] {(float) (s.u() + k.du())}, new float[] {(float) (s.v() + k.dv())},
+                new float[] {(float) (s.w() + k.dw())},
+                new float[][] {{(float) (s.ox() + k.dox())}, {(float) (s.oy() + k.doy())}, {(float) (s.oz() + k.doz())}},
+                new float[][] {{(float) s.qx()}, {(float) s.qy()}, {(float) s.qz()}, {(float) s.qw()}}, half(hull),
+                new float[] {Boxes.BOX_SHAPE}, new float[] {(float) (1 / bodyMass())}, boxParams(coupling.interval()));
+        if (paused) {
+            report(true);
+        }
     }
 
     /** How far the floor's light is bent apart by colour, at once, and in every step kept after. */
@@ -226,7 +250,7 @@ public final class Physics implements AutoCloseable {
         waterKeeper = caustics.keeper(waterFeed);
         // The box's picture is its shown buffer; start it once so the buffer is there to keep from.
         box.start(new float[1], new float[1], new float[1], new float[1], new float[1], new float[1], new float[3][1],
-                new float[][] {{0}, {0}, {0}, {1}}, new float[][] {{(float) HX}, {(float) HY}, {(float) HZ}},
+                new float[][] {{0}, {0}, {0}, {1}}, half(hull),
                 new float[] {Boxes.BOX_SHAPE}, new float[] {1}, boxParams(coupling.interval()));
         boxFeed = feeds.buffers(SLOTS, FeedKeeper.bytes(box.shownWords()), writer);
         boxKeeper = FeedKeeper.beside(box.accelerator(), box.shown(), boxFeed);
@@ -263,19 +287,33 @@ public final class Physics implements AutoCloseable {
             windowStart = now;
         }
         Solid s = coupling.solid() != null ? coupling.solid() : box.solid(0);
-        double bodyMass = density * 8 * HX * HY * HZ;
-        report.send(new Report(coupling.time(), s.y(), expected(), s.v(), coupling.load().fy(), bodyMass * G,
-                density, keepingUp, stepMs, (int) Math.round(STEP_SECONDS / coupling.interval()), problem));
+        // The angle between the box's own up and the world's: its y axis turned, read off the quaternion.
+        double up = 1 - 2 * (s.qx() * s.qx() + s.qz() * s.qz());
+        double tilt = Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, up))));
+        report.send(new Report(coupling.time(), s.y(), expected(), s.v(), tilt, coupling.load().fy(),
+                bodyMass() * G, density, keepingUp, stepMs, (int) Math.round(STEP_SECONDS / coupling.interval()),
+                problem));
     }
 
-    /** Where Archimedes puts the box's centre at rest: under by its density's share, below the raised surface. */
+    /**
+     * Where Archimedes puts the box's centre at rest, floating level: under by its density's share, below the raised
+     * surface. A box that floats on an edge (a cube near half the water's density) sits elsewhere.
+     */
     private double expected() {
         if (density >= WATER) {
-            return HY;                                              // it sinks to the floor
+            return Flip3.WALL * CELL + hull.hy;                     // it sinks to the water's floor
         }
-        double draft = density / WATER * 2 * HY;
+        double draft = density / WATER * 2 * hull.hy;
         double floor = (N - 3) * CELL * (N - 3) * CELL;
-        return surface() + draft * 4 * HX * HZ / floor - draft + HY;
+        return surface() + draft * 4 * hull.hx * hull.hz / floor - draft + hull.hy;
+    }
+
+    private double bodyMass() {
+        return density * hull.volume();
+    }
+
+    private static float[][] half(Hull h) {
+        return new float[][] {{(float) h.hx}, {(float) h.hy}, {(float) h.hz}};
     }
 
     /** The water's surface at rest, in metres above the floor. */
