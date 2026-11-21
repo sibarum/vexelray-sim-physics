@@ -39,9 +39,9 @@ class CausticsTest {
                 System.out.printf("channel %d: mean %.4f (expected about %.4f), spread %.4f%n", channel, stats[0],
                         expected, stats[1]);
                 assertEquals(expected, stats[0], 0.1 * expected, "channel " + channel + "'s mean");
-                // Even to within the particles' grain: a step after loading, the 3 × 3 smoothing lets through a spread of
-                // about a tenth, which the drawn surface has too.
-                assertTrue(stats[1] < 0.15 * stats[0], "channel " + channel + " is uneven: " + stats[1]);
+                // Even to within the particles' grain: a step after loading, the grid smoothed once and the heights
+                // 3 × 3 let through a spread of about a twenty-fifth, which the drawn surface has too.
+                assertTrue(stats[1] < 0.08 * stats[0], "channel " + channel + " is uneven: " + stats[1]);
             }
         }
     }

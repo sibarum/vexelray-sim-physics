@@ -15,6 +15,11 @@ cannot be fixed from here at all.
       - **The surface is a height a column**, the topmost crossing of half of rest: an overhang, a plunging front or a
         drop above the water takes its column's light from the wrong place. Right for a pool and a floating box, not for
         the dam break's front.
+      - **The grid is smoothed once for the picture and the light** (`Caustics.gridKernel`, a 3 × 3 × 3 binomial inside
+        the walls), which took the particles' grain out of the normals: still water's floor light from 10% uneven to
+        4%. It rounds the water's edges by about a node and thins a sheet one node thick toward the iso level; the dam
+        break's thin spread still shows whole at 40³, but a finer splash would lose its finest drops. It runs only where
+        `Caustics` does, which every 3D picture of the demos is.
       - **The columns at the walls and under a solid are filled, not found.** Their crossing is the grid's (less mass
         beside a wall, so a groove a node and a half deep) or the solid's underside, either of which focused light into
         stripes; `Caustics` fills them from the water further in (`fillKernel`, about half the grid's width of passes).

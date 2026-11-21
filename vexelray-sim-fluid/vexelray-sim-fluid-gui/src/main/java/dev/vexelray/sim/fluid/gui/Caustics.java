@@ -137,6 +137,7 @@ public final class Caustics implements AutoCloseable {
     private final ResidentBuffer smooth;
     private final ResidentBuffer counts;
     private final ResidentBuffer faceCounts;
+    private final ResidentBuffer blurred;
     private final ResidentBuffer shown;
     private final List<KernelHandle> kernels = new ArrayList<>();
     private final DispatchSequence sequence;
@@ -166,6 +167,9 @@ public final class Caustics implements AutoCloseable {
         faceCounts = accelerator.allocate(I32, faceTexels);
         shown = accelerator.allocate(F32, words(nx, ny, nz, map));
 
+        blurred = accelerator.allocate(F32, nx * ny * nz);
+        KernelHandle grid = register(gridKernel(), List.of(
+                column("gm", 0, F32, nx * ny * nz), column("blurred", 1, F32, nx * ny * nz)));
         KernelHandle surface = register(heightsKernel(restMass), List.of(
                 column("gm", 0, F32, nx * ny * nz), column("height", 1, F32, columns),
                 column("shown", 2, F32, words(nx, ny, nz, map)), column("params", 3, F32, PARAM_WORDS)));
@@ -184,7 +188,8 @@ public final class Caustics implements AutoCloseable {
                 column("faceCount", 0, I32, faceTexels), column("params", 1, F32, PARAM_WORDS),
                 column("shown", 2, F32, words(nx, ny, nz, map))));
         DispatchSequence.Builder steps = accelerator.sequence()
-                .dispatch(surface, List.of(mass, heights, shown, params), columns);
+                .dispatch(grid, List.of(mass, blurred), nx * ny * nz)
+                .dispatch(surface, List.of(blurred, heights, shown, params), columns);
         // The solid's columns filled from the water's edge in, a column a pass, there and back, ending in heights.
         for (int pass = 0; pass < fillPasses(nx, nz); pass++) {
             steps.dispatch(fill, pass % 2 == 0 ? List.of(heights, smooth) : List.of(smooth, heights), columns);
@@ -306,7 +311,7 @@ public final class Caustics implements AutoCloseable {
         for (KernelHandle kernel : kernels) {
             accelerator.release(kernel);
         }
-        for (ResidentBuffer buffer : List.of(params, heights, smooth, counts, faceCounts, shown)) {
+        for (ResidentBuffer buffer : List.of(params, blurred, heights, smooth, counts, faceCounts, shown)) {
             buffer.close();
         }
     }
@@ -323,6 +328,47 @@ public final class Caustics implements AutoCloseable {
     }
 
     // --- the kernels -------------------------------------------------------------------------------------------
+
+    /**
+     * One invocation a node: the grid smoothed once, a 3 × 3 × 3 binomial, for the picture and the light alike. The
+     * particles leave a grain in the node masses that the surface's normals carry, a wobble finer than any wave the grid
+     * holds, which the refracted floor and the floor's light both showed, changing every step. A node inside the walls
+     * reads its neighbours held inside the walls and above the floor, so neither thins the water beside them; a node of
+     * the walls or the floor is copied as it is.
+     */
+    private Function gridKernel() {
+        Buffer gm = new Buffer("gm", 0, F32);
+        Buffer out = new Buffer("blurred", 1, F32);
+        int[] binomial = {1, 2, 1};
+        int lo = (int) LINING;
+        Body b = new Body();
+        LocalVar c = b.let("c", new Expr.InvocationId());
+        b.when(lt(v(c), i(nx * ny * nz)), t -> {
+            LocalVar x = t.let("x", mod(v(c), i(nx)));
+            LocalVar y = t.let("y", mod(div(v(c), i(nx)), i(ny)));
+            LocalVar z = t.let("z", div(v(c), i(nx * ny)));
+            LocalVar value = t.let("value", load(gm, v(c)));
+            Expr interior = and(and(and(not(lt(v(x), i(lo))), not(gt(v(x), i(nx - 1 - lo)))),
+                    and(not(lt(v(z), i(lo))), not(gt(v(z), i(nz - 1 - lo))))), not(lt(v(y), i(lo))));
+            t.when(interior, s -> {
+                Expr sum = f(0);
+                for (int dx = -1; dx <= 1; dx++) {
+                    for (int dy = -1; dy <= 1; dy++) {
+                        for (int dz = -1; dz <= 1; dz++) {
+                            Expr xx = Body.clamp(add(toFloat(v(x)), f(dx)), f(lo), f(nx - 1 - lo));
+                            Expr yy = Body.clamp(add(toFloat(v(y)), f(dy)), f(lo), f(ny - 1));
+                            Expr zz = Body.clamp(add(toFloat(v(z)), f(dz)), f(lo), f(nz - 1 - lo));
+                            double w = binomial[dx + 1] * binomial[dy + 1] * binomial[dz + 1] / 64.0;
+                            sum = add(sum, mul(f(w), load(gm, toInt(add(mul(add(mul(zz, f(ny)), yy), f(nx)), xx)))));
+                        }
+                    }
+                }
+                s.set(value, sum);
+            });
+            t.store(out, v(c), v(value));
+        });
+        return new Function("causticsGrid", new Type.FunctionType(Type.VOID, List.of()), b.finish());
+    }
 
     /**
      * One invocation a column: the grid's column copied to where it is kept, and the height of the topmost crossing of

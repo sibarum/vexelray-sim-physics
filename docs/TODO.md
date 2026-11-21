@@ -43,10 +43,6 @@
         sides take it at a glancing angle, and the box is only about 8 cm under. A face's map is about 1 cm a texel on
         this box. The relighting takes the box picture's colour as albedo times light in display values, which is that
         picture's model but not a linear one.
-      - **The surface's normals carry the 40³ grid's grain**, which the refracted floor shows as a wobble finer than the
-        waves, and which the floor's light shows too, as a faint pattern on still water that changes every step.
-        Sampling the grid tricubically, or blurring the mass once before both the march and `Caustics`, would smooth
-        both alike.
       - **One bend.** The refracted ray is not bent again where it leaves the water (a thin sheet, a wall seen from
         outside), and is never reflected back inside it.
       - **The water's absorption is per unit of the march, not per metre**: `CLEAR_ABSORB` is tuned by eye for a tank
