@@ -83,6 +83,9 @@ public final class Physics implements AutoCloseable {
     }
     /** The box at first, before the window has said which: as {@link Screen} starts it. */
     static final Hull HULL = Hull.SLAB;
+    /** Where the box is let go, aside from the tank's middle, in metres along x and z. */
+    private static final double ASIDE_X = 0.07;
+    private static final double ASIDE_Z = 0.04;
     /** How often the water and the box exchange a solid and a load, in seconds. */
     private static final double EXCHANGE = 0.002;
     /** How long the water settles at the start, before the box is let go. */
@@ -168,11 +171,11 @@ public final class Physics implements AutoCloseable {
         fluid.solid(Solid.resting(0, 0, 0, 0, 0, 0));                 // nothing in the water while it settles
         fluid.advance((int) Math.round(SETTLE / dt));
         fluid.load(Solid.resting(0, 0, 0, 0, 0, 0), SETTLE);          // and nothing owed to it
-        // Turned about z, and raised so its lowest corner is the drop above the water.
+        // A little off the tank's middle, turned about z, and raised so its lowest corner is the drop above the water.
         double a = Math.toRadians(s.tilt());
         double reach = hull.hx * Math.abs(Math.sin(a)) + hull.hy * Math.cos(a);
-        box.start(new float[] {(float) (WIDTH / 2)}, new float[] {(float) (surface() + reach + s.drop())},
-                new float[] {(float) (WIDTH / 2)}, new float[1], new float[1], new float[1], new float[3][1],
+        box.start(new float[] {(float) (WIDTH / 2 + ASIDE_X)}, new float[] {(float) (surface() + reach + s.drop())},
+                new float[] {(float) (WIDTH / 2 + ASIDE_Z)}, new float[1], new float[1], new float[1], new float[3][1],
                 new float[][] {{0}, {0}, {(float) Math.sin(a / 2)}, {(float) Math.cos(a / 2)}}, half(hull),
                 new float[] {Boxes.BOX_SHAPE}, new float[] {(float) (1 / bodyMass())}, boxParams(coupling.interval()));
         // A new coupling, so its time starts again; the same simulations.

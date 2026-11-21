@@ -96,7 +96,7 @@ final class Screen implements AutoCloseable {
     private TechniqueView view;
     private double density = 0.5;
     private Hull hull = Physics.HULL;
-    private double drop = 0.06;
+    private double drop = 0.2;
     private double tilt = 0;
     private int nodes = Physics.NODES;
     private double cohesion = Physics.COHESION;
