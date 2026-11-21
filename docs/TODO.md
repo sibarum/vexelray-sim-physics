@@ -34,8 +34,8 @@
 - [ ] **What the water seeing the box (2026-11-19) left.** The water's reflected and refracted rays trace the box's
       picture (`SurfaceTechnique.Surroundings`). Left, roughly in order of what it would add:
       - **The box's shadow is hard and partial.** On the floor (`Caustics`) and the water's surface (a ray toward the
-        sun) it is the sun's disc taken as a point, so its edge is sharp; and the pool's walls and the box's own faces
-        are not shadowed by it. The box under the water is dimmed by the water between it and the sun as one number
+        sun) it is the sun's disc taken as a point, so its edge is sharp (the walls take it too, through `Caustics`); and
+        the box's own faces above the water are not shadowed by it. The box under the water is dimmed by the water between it and the sun as one number
         for its whole colour, its sky light taken as coming the sun's way.
       - **The box's light under the water is faint and coarse.** The photons that meet the box land on its faces
         (`Caustics`, 32² texels a face) and the water's shader relights what its refracted ray sees of the box with

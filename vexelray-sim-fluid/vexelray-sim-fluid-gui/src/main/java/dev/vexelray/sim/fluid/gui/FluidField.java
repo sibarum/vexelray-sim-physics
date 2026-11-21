@@ -81,11 +81,16 @@ final class FluidField {
                                 SurfaceTechnique.Surroundings around) {
         Function mass = mass(nx, ny, nz);
         Function light = map > 0 ? light(nx, ny, nz, map) : null;
+        Function walls = map > 0 ? wallLight(nx, ny, nz, map) : null;
         Function bodyLight = map > 0 && around != null ? bodyLight(nx, ny, nz, map) : null;
-        SdfScene lit = scene.withShading(new WaterShading(mass, light, bodyLight, restMass, nx, ny, nz, around));
+        SdfScene lit = scene.withShading(new WaterShading(mass, light, walls, bodyLight, restMass, nx, ny, nz,
+                around));
         List<Function> helpers = new ArrayList<>(List.of(mass));
         if (light != null) {
             helpers.add(light);
+        }
+        if (walls != null) {
+            helpers.add(walls);
         }
         if (bodyLight != null) {
             helpers.add(bodyLight);
@@ -136,6 +141,60 @@ final class FluidField {
         }
         body.add(new Statement.Return(Ir.v3(channel[0], channel[1], channel[2])));
         return new Function(LIGHT_FUNCTION, new Type.FunctionType(Ir.V3, List.of(Ir.V3)), new Region(body));
+    }
+
+    /** The name of the walls' light sampler, {@code vec3 wallLight(vec3)}. */
+    static final String WALL_LIGHT_FUNCTION = "wallLight";
+
+    /**
+     * {@code vec3 wallLight(vec3 p)}: the light {@link Caustics} let through the water onto the pool's wall nearest the
+     * world point {@code p}, red, green and blue, where 1 is the open sun's on a wall square to it; bilinear between
+     * texels, held to the map's edge.
+     */
+    static Function wallLight(int nx, int ny, int nz, int map) {
+        Buffer grid = new Buffer("grid", GRID_BINDING, Ir.F32);
+        double cell = cell(nx, ny, nz);
+        double lining = Caustics.LINING;
+        int size = Caustics.WALL_MAP;
+        double span = Math.max(nx, nz) - 1 - 2 * lining;
+        double rise = ny - 1 - lining;
+        double wallsAt = Caustics.wallsOffset(nx, ny, nz, map);
+        List<Statement> body = new ArrayList<>();
+        Expr q = local(body, "wQ", Ir.add(Ir.scale(Ir.POINT, Ir.f(1.0 / cell)),
+                Ir.v3((nx - 1) / 2.0, (ny - 1) / 2.0, (nz - 1) / 2.0)));
+        // Which wall: the nearest of the four, by how far in the point is from each.
+        Expr fromLowX = local(body, "wLx", Ir.sub(Ir.x(q), Ir.f(lining)));
+        Expr fromHighX = local(body, "wHx", Ir.sub(Ir.f(nx - 1 - lining), Ir.x(q)));
+        Expr fromLowZ = local(body, "wLz", Ir.sub(Ir.z(q), Ir.f(lining)));
+        Expr fromHighZ = local(body, "wHz", Ir.sub(Ir.f(nz - 1 - lining), Ir.z(q)));
+        Expr nearX = local(body, "wNx", Ir.min(fromLowX, fromHighX));
+        Expr nearZ = local(body, "wNz", Ir.min(fromLowZ, fromHighZ));
+        Expr onX = local(body, "wOnX", Ir.step(nearX, nearZ));
+        Expr wall = local(body, "wWall", Ir.add(Ir.mul(onX, Ir.step(fromHighX, fromLowX)),
+                Ir.mul(Ir.sub(Ir.f(1), onX), Ir.add(Ir.f(2), Ir.step(fromHighZ, fromLowZ)))));
+        Expr along = Ir.mix(Ir.x(q), Ir.z(q), onX);
+        Expr mu = local(body, "wMu", Ir.clamp(Ir.sub(Ir.mul(Ir.sub(along, Ir.f(lining)), Ir.f(size / span)),
+                Ir.f(0.5)), Ir.f(0), Ir.f(size - 1.001)));
+        Expr mv = local(body, "wMv", Ir.clamp(Ir.sub(Ir.mul(Ir.sub(Ir.y(q), Ir.f(lining)), Ir.f(size / rise)),
+                Ir.f(0.5)), Ir.f(0), Ir.f(size - 1.001)));
+        Expr u0 = local(body, "wU0", floor(mu));
+        Expr v0 = local(body, "wV0", floor(mv));
+        Expr tu = local(body, "wTu", Ir.sub(mu, u0));
+        Expr tv = local(body, "wTv", Ir.sub(mv, v0));
+        Expr[] channel = new Expr[3];
+        for (int c = 0; c < 3; c++) {
+            Expr base = Ir.add(Ir.mul(wall, Ir.f(size * size)), Ir.f(wallsAt + (double) c * 4 * size * size));
+            Expr[] corner = new Expr[4];
+            for (int k = 0; k < 4; k++) {
+                Expr index = Ir.add(Ir.add(Ir.mul(Ir.add(v0, Ir.f(k >> 1)), Ir.f(size)), Ir.add(u0, Ir.f(k & 1))),
+                        base);
+                corner[k] = new Expr.BufferLoad(grid, new Expr.Convert(index, Type.int32()));
+            }
+            channel[c] = local(body, "wLight" + c,
+                    Ir.mix(Ir.mix(corner[0], corner[1], tu), Ir.mix(corner[2], corner[3], tu), tv));
+        }
+        body.add(new Statement.Return(Ir.v3(channel[0], channel[1], channel[2])));
+        return new Function(WALL_LIGHT_FUNCTION, new Type.FunctionType(Ir.V3, List.of(Ir.V3)), new Region(body));
     }
 
     /** The name of the solid's light sampler, {@code vec4 bodyLight(vec3)}. */

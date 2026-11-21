@@ -97,6 +97,10 @@ processor checks the threading rules at compile time.
   they were traced for, and the shader reads them back where its refracted ray meets a body (`FluidField.bodyLight`).
   Columns whose crossing is the solid's underside are filled from the water around before the photons go, so the
   surface next to a floating body is the water's level and not its underside's.
+  Photons that reach one of the pool's four walls before the floor land in a map for that wall (64² each, kept after
+  the faces'), which the shader reads where its refracted ray ends on a wall (`FluidField.wallLight`). The grid is
+  smoothed once (3 × 3 × 3, inside the walls) where it is copied to be kept, so the picture and the light are traced
+  from the same surface, without the particles' grain.
 - **Readbacks happen on the lane**, where waiting costs the world and not the window: the 2D picture and its
   diagnostics every world step, the 3D readings every sixth while the surface shows (every step while the flat
   picture does, which is why that view slows the world).

@@ -25,7 +25,7 @@ import java.util.List;
  *   <li><b>The pool.</b> The grid's box, inside the fluid's walls, is lined with tiles: the refracted ray ends where
  *       it leaves that box, so the water's far faces are never seen through, only the pool's floor and walls. The floor
  *       is lit by the light the surface gathers onto it ({@link Caustics}), red, green and blue apart, when the grid's
- *       feed carries it; the walls, and a floor without it, by the sun as a flat surface would let it through.</li>
+ *       feed carries it, and the walls by theirs; without them, by the sun as a flat surface would let it through.</li>
  *   <li><b>The body.</b> The refracted ray is walked to the tiles, reading {@code mass} as it goes, and Beer–Lambert
  *       absorption over that depth decides how much of the light from behind gets through and how much of the water's
  *       own scattered colour replaces it. Red is absorbed first, so a thin sheet is clear and a deep pool blue.</li>
@@ -55,13 +55,16 @@ import java.util.List;
  * @param mass     {@code float mass(vec3)}, the grid sampler the field also calls; it must be in the module
  * @param light    {@code vec3 light(vec3)}, the floor's light under a point ({@link FluidField#light}), or null for a
  *                 floor lit evenly; it must be in the module
+ * @param wallLight {@code vec3 wallLight(vec3)}, the light on the pool's wall nearest a point
+ *                  ({@link FluidField#wallLight}), or null for walls lit as a flat surface lets the sun through; it
+ *                  must be in the module
  * @param bodyLight {@code vec4 bodyLight(vec3)}, the light on a body under the water ({@link FluidField#bodyLight}), or
  *                  null for a body dimmed evenly by the water over it; it must be in the module
  * @param restMass the mass of a node of rest fluid
  * @param around   what the rays meet past the surface, or null
  */
-record WaterShading(Function mass, Function light, Function bodyLight, double restMass, int nx, int ny, int nz,
-                    SurfaceTechnique.Surroundings around) implements Shading {
+record WaterShading(Function mass, Function light, Function wallLight, Function bodyLight, double restMass,
+                    int nx, int ny, int nz, SurfaceTechnique.Surroundings around) implements Shading {
 
     /** Samples into the water on the walk to what the refracted ray meets, and the farthest it reaches. */
     private static final int REACH_SAMPLES = 16;
@@ -193,9 +196,12 @@ record WaterShading(Function mass, Function light, Function bodyLight, double re
         Expr bent = b.bind("bent", Ir.call(MathFn.REFRACT, Ir.V3, Ir.neg(sun), Ir.v3(0, 1, 0), Ir.f(ETA)));
         Expr through = b.bind("through", Expr.MathCall.exp(Ir.neg(Ir.scale(vec(CLEAR_ABSORB), Ir.f(inner[1])))));
         Expr floorLight = light != null ? new Expr.Call(light, List.of(tiled)) : Ir.scale(through, Ir.f(1 - F0));
-        Expr wallLight = Ir.scale(through, Ir.mul(Ir.f((1 - F0) / Math.max(sunUp, 0.05)),
-                Ir.max(Ir.dot(facingIn, Ir.neg(bent)), Ir.f(0))));
-        Expr sunOn = Ir.scale(Ir.mix(wallLight, floorLight, Ir.broadcast(onFloor, Ir.V3)), Ir.f(sunUp));
+        // The walls' traced light is against the open sun square to them; the floor's, against it on the floor.
+        Expr walls = wallLight != null
+                ? Ir.scale(new Expr.Call(wallLight, List.of(tiled)), Ir.f(1 / Math.max(sunUp, 0.05)))
+                : Ir.scale(through, Ir.mul(Ir.f((1 - F0) / Math.max(sunUp, 0.05)),
+                        Ir.max(Ir.dot(facingIn, Ir.neg(bent)), Ir.f(0))));
+        Expr sunOn = Ir.scale(Ir.mix(walls, floorLight, Ir.broadcast(onFloor, Ir.V3)), Ir.f(sunUp));
         Expr tiles = b.bind("tiles", Ir.mul(albedo, Ir.add(Ir.mul(Ir.scale(vec(SUN_COLOUR), Ir.f(DIFFUSE)), sunOn),
                 vec(AMBIENT))));
 

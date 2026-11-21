@@ -10,8 +10,9 @@ cannot be fixed from here at all.
 
 - [ ] **What the pool and its light (2026-11-19) left.** `WaterShading` lines the grid's box with tiles and lights the
       floor from `Caustics`, traced from the sun through each step's surface. Left:
-      - **Only the floor has the traced light.** The walls are lit as a flat surface would let the sun through. Photons
-        that reach a wall before the floor are dropped; landing them in a map per wall would light the walls the same way.
+      - **The walls' light is coarse** (`Caustics.WALL_MAP`, 64² a wall over its whole height, about 1.5 cm a texel on a
+        metre's tank), and the half of each wall's map above the water is never lit; a map of the wetted band only would
+        be twice as fine for nothing.
       - **The surface is a height a column**, the topmost crossing of half of rest: an overhang, a plunging front or a
         drop above the water takes its column's light from the wrong place. Right for a pool and a floating box, not for
         the dam break's front.

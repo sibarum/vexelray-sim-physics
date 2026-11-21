@@ -144,6 +144,54 @@ class CausticsTest {
         }
     }
 
+    /**
+     * Still water, the sun to one side: the wall the bent light heads for has, under the water, what a flat surface lets
+     * through at that angle, less what the water on the way takes; the wall behind it has none.
+     */
+    @Test
+    void stillWaterLightsTheWallItsLightHeadsFor() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        double[] sun = {0.35, 0.85, 0.4};
+        double length = Math.sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
+        for (int a = 0; a < 3; a++) {
+            sun[a] /= length;
+        }
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = still(context);
+             Caustics light = water.caustics(1, 128, 768)) {
+            light.run(sun[0], sun[1], sun[2], 1, null, CELL);
+            float[] walls = light.wallLight();
+            int w = Caustics.WALL_MAP;
+            // The bent light runs toward −x, so the −x wall (the first) takes it; across it, u runs along z and v up.
+            // The water stands DEPTH nodes over the floor, of the wall's N − 2 above it; the rows well under that.
+            int under = (int) (w * (DEPTH - 3.0) / (N - 1 - Flip3.WALL));
+            double toward = wallMean(walls, 1, 0, w, 2, under, w / 8, w - w / 8);
+            double behind = wallMean(walls, 1, 1, w, 2, under, w / 8, w - w / 8);
+            double eta = 1 / Caustics.IOR[1];
+            double cos = sun[1];
+            double root = Math.sqrt(1 - eta * eta * (1 - cos * cos));
+            double[] bent = {-eta * sun[0], -eta * sun[1] + (eta * cos - root), -eta * sun[2]};
+            double fresnel = 0.02 + 0.98 * Math.pow(1 - cos, 5);
+            double open = (1 - fresnel) * sun[1] / -bent[1] * -bent[0];
+            System.out.printf("wall toward the light %.4f (open %.4f), behind %.4f%n", toward, open, behind);
+            assertTrue(toward < 1.02 * open && toward > 0.6 * open, "the wall toward the light: " + toward);
+            assertTrue(behind < 0.02 * toward, "the wall behind: " + behind);
+        }
+    }
+
+    /** The mean of a channel of wall {@code wall}'s map over texels {@code v ∈ [v0, v1)} up and {@code u ∈ [u0, u1)}. */
+    private static double wallMean(float[] walls, int channel, int wall, int w, int v0, int v1, int u0, int u1) {
+        double sum = 0;
+        int count = 0;
+        for (int v = v0; v < v1; v++) {
+            for (int u = u0; u < u1; u++) {
+                sum += walls[channel * 4 * w * w + wall * w * w + v * w + u];
+                count++;
+            }
+        }
+        return sum / count;
+    }
+
     /** The mean of a channel of face {@code face}'s map over texels {@code [u0, u1) × [v0, v1)}. */
     private static double faceMean(float[] faces, int channel, int face, int f, int u0, int u1, int v0, int v1) {
         double sum = 0;
