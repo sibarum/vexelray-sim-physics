@@ -34,7 +34,7 @@ import java.util.Random;
 /**
  * The physics, on a lane of its own: water (vexelray-sim-fluid's three-dimensional MLS-MPM) and a box
  * (vexelray-sim-rigid's), both on the compute queue the application lent, coupled through the boundary contract by a
- * {@link Coupling} every millisecond, as {@code FloatingBoxTest} couples them. Each world step, a sixtieth of a second,
+ * {@link Coupling} every two milliseconds, as {@code FloatingBoxTest} couples them. Each world step, a sixtieth of a second,
  * is the exchanges that fill it; then the water's grid and the box's step are kept in two device-written feeds, which
  * {@link Screen} draws in one picture.
  *
@@ -68,7 +68,7 @@ public final class Physics implements AutoCloseable {
     private static final double HZ = 0.15;
     private static final double DROP = 0.06;
     /** How often the water and the box exchange a solid and a load, in seconds. */
-    private static final double EXCHANGE = 0.001;
+    private static final double EXCHANGE = 0.002;
     /** How long the water settles at the start, before the box is let go. */
     private static final double SETTLE = 0.3;
     private static final int SLOTS = 4;

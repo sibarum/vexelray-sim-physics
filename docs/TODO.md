@@ -22,10 +22,12 @@
       through the box picture's lens. The load is summed on the device (`Flip3.loadParts`, `loadSum`) and the box's
       state and load go through mapped buffers (`Boxes.report`, `Boxes.EXTERNAL`), which took a world step from
       160 ms to 37 ms. Left:
-      - **The world runs at 45% of real time.** A world step is 14 exchanges, each two or three of the water's steps
-        (about 142,000 particles), the device's sum, and a step of the box, each a submission waited for. Recording an
-        exchange as one submission (namespaced buffers, above), or exchanging every 2 ms if that holds, would close
-        much of the rest; fewer particles a cell, as the fluid demo's control has it, the remainder.
+      - **The world runs at about 80% of real time**, steadily (2026-11-20; it was 45 to 57%, and slowing as it ran). A
+        world step is 9 exchanges of 2 ms, each five of the water's steps (about 142,000 particles, 0.315 ms each), the
+        device's sum of the load waited for, and a step of the box waited for (0.18 ms). Headless that adds to about
+        17 ms; the demo measures 20, and the 3 ms between are not the picture (a window of 2.5 times fewer pixels runs no
+        faster) and are not yet found. Recording an exchange as one submission (namespaced buffers, above) would take
+        the waits out; fewer particles a cell, as the fluid demo's control has it, would halve the water's share.
       - **No native image and no installer**: vexelray-dist ships the fluid and rigid demos, not this one.
       - **The box's picture does not blend between steps**: its `alpha` param stays at zero, a millisecond behind,
         which shows nothing at 60 Hz but would at a slower exchange. The water's trace of it

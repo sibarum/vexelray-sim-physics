@@ -49,8 +49,12 @@ class FloatingBoxTest {
     private static final double HZ = 0.15;
     private static final double DENSITY = 0.5 * WATER;
 
-    /** How often the two simulations exchange a solid and a load. */
-    private static final double EXCHANGE = 0.001;
+    /**
+     * How often the two simulations exchange a solid and a load: as the demo does. Measured 2026-11-20 at 2 ms against
+     * 1 ms, for boxes at a quarter, a half and nine tenths of the water's density: each settles to the same tenth of a
+     * millimetre, and lifted the same to a tenth of a newton.
+     */
+    private static final double EXCHANGE = 0.002;
     private static final double SETTLE_WATER = 0.5;
     private static final double FLOAT = 3.0;
     private static final double MEASURE = 1.0;

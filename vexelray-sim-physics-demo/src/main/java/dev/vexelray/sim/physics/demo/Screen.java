@@ -109,7 +109,7 @@ final class Screen implements AutoCloseable {
                         d -> d == 1 ? "water's own" : String.format("%.0f × water's", d)));
 
         Node about = gui.text("A box let go above still water. The water and the box are two simulations that do not know "
-                        + "each other; every millisecond the box tells the water where it is, and the water tells the box "
+                        + "each other; every two milliseconds the box tells the water where it is, and the water tells the box "
                         + "what it did to it. It settles where Archimedes says: under by its density's share of its height.")
                 .width(Length.FILL).font(DemoLook.UI).textSize(DemoLook.LABEL).textColor(gui.theme().color(Role.DIM));
         Node[] readings = new Node[Line.values().length];

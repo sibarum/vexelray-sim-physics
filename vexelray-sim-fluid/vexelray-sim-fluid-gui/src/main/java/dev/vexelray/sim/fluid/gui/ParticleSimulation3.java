@@ -40,6 +40,15 @@ public final class ParticleSimulation3 implements AutoCloseable {
     /** The level of detail's target and then its passes, as one list. */
     private final List<Pass> lod;
     private long steps;
+    /**
+     * How often a sorted simulation (one with a solid) puts its particles back in cell order, in steps: a sort costs
+     * about a step, and in that many steps still water slows by under one per cent.
+     */
+    static final int SORT_EVERY = 256;
+    /** Steps since the last sort. */
+    private int sinceSort;
+    /** Whether steps have been submitted since the last wait for them: {@link #solid} writes where they read. */
+    private boolean stepsInFlight;
     /** The smallest mass a particle was loaded with: what a particle that is not being thinned out holds at least. */
     private float nominalMass;
 
@@ -145,7 +154,8 @@ public final class ParticleSimulation3 implements AutoCloseable {
 
     private static Prepared prepare(Accelerator accelerator, int nx, int ny, int nz, int particles, boolean tension,
                                     boolean plastic, boolean solid) {
-        Flip3Step step = new Flip3Step(nx, ny, nz, particles, tension, plastic, solid);
+        // Water with a solid in it is the coupled kind, which runs long and stirred, and uses no level of detail: sorted.
+        Flip3Step step = new Flip3Step(nx, ny, nz, particles, tension, plastic, solid, solid);
         PassRunner runner = PassRunner.gpu(accelerator, step, Scatter.WORKGROUP, Scatter.SUBGROUP);
         List<Pass> lod = new ArrayList<>(step.lodTarget());
         lod.addAll(step.lod());
@@ -153,6 +163,9 @@ public final class ParticleSimulation3 implements AutoCloseable {
         runner.prepare(lod);
         if (!step.solidLoad().isEmpty()) {
             runner.prepare(step.solidLoad());
+        }
+        if (!step.sort().isEmpty()) {
+            runner.prepare(step.sort());
         }
         return new Prepared(step, tension, plastic, accelerator, runner, List.copyOf(lod));
     }
@@ -311,7 +324,12 @@ public final class ParticleSimulation3 implements AutoCloseable {
         for (int k = 0; k < count; k++) {
             runner.run(step.step());
             steps++;
+            if (!step.sort().isEmpty() && ++sinceSort >= SORT_EVERY) {
+                runner.run(step.sort());
+                sinceSort = 0;
+            }
         }
+        stepsInFlight |= count > 0;
     }
 
     /**
@@ -363,6 +381,10 @@ public final class ParticleSimulation3 implements AutoCloseable {
      * the whole way from eight slots to one. A {@code near} of 1e9 asks for all of them.
      */
     public void refine(float[] eye, float near, int floor) {
+        if (!step.sort().isEmpty()) {
+            throw new IllegalStateException("a sorted simulation moves its particles between slots; it has no level of "
+                    + "detail, which is kept by slot");
+        }
         write("view", new float[] {eye[0], eye[1], eye[2], near, floor});
         runner.run(lod);
     }
@@ -435,6 +457,7 @@ public final class ParticleSimulation3 implements AutoCloseable {
     /** Blocks until every step taken so far has finished: the dependency between the kernels and a draw. */
     public void finish() {
         runner.finish();
+        stepsInFlight = false;
     }
 
     @Override
@@ -452,7 +475,13 @@ public final class ParticleSimulation3 implements AutoCloseable {
      */
     public void solid(Solid solid, double cell) {
         requireSolid();
-        runner.write("solid", Flip3.solid(solid, cell));
+        // Written in place, where the steps read it: so no step still running may be reading the last one. After
+        // load, which waits for them, as a coupled interval has it, there is nothing to wait for.
+        if (stepsInFlight) {
+            runner.finish();
+            stepsInFlight = false;
+        }
+        runner.resident("solid").poke(Flip3.solid(solid, cell));
     }
 
     /**
@@ -469,6 +498,7 @@ public final class ParticleSimulation3 implements AutoCloseable {
     public Load load(Solid solid, double cell, double density, double rho0, double seconds) {
         requireSolid();
         runner.run(step.solidLoad()).await();
+        stepsInFlight = false;
         int[] words = runner.peek("load");
         float[] sums = new float[words.length];
         for (int k = 0; k < words.length; k++) {

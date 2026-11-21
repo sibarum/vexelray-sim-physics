@@ -16,6 +16,9 @@ cannot be fixed from here at all.
       - **The surface is a height a column**, the topmost crossing of half of rest: an overhang, a plunging front or a
         drop above the water takes its column's light from the wrong place. Right for a pool and a floating box, not for
         the dam break's front.
+      - **Only water with a solid sorts its particles** (`Flip3Step#sort`, every 256 steps), which keeps its step from
+        slowing a fifth as the particles stir out of order. The fluid demo's 3D run uses the level of detail, which keeps
+        state by slot, so it does not sort; the level of detail would have to move with the particles for it to.
       - **The grid is smoothed once for the picture and the light** (`Caustics.gridKernel`, a 3 × 3 × 3 binomial inside
         the walls), which took the particles' grain out of the normals: still water's floor light from 10% uneven to
         4%. It rounds the water's edges by about a node and thins a sheet one node thick toward the iso level; the dam

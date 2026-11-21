@@ -21,7 +21,8 @@ import dev.vexelray.sim.core.coupling.Solid;
  *
  * <p>The exchange is explicit: the fluid sees the body where it was when the interval began, and the body feels the
  * fluid's load of the interval just run. That is stable while the interval is short against how fast the body answers
- * the fluid: a millisecond held for a box at half the water's density ({@code FloatingBoxTest}); a lighter body, whose
+ * the fluid: two milliseconds hold for boxes from a quarter to nine tenths of the water's density, which settle there as
+ * they do at one ({@code FloatingBoxTest}); a lighter body still, whose
  * added mass of water is large against its own, may need it shorter.
  *
  * <p>One body for now, the one {@code body} names; the rest of the bodies run with whatever loads they were told.

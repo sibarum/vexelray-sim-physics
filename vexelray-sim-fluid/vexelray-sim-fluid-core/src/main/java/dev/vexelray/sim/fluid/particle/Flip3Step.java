@@ -3,6 +3,7 @@ package dev.vexelray.sim.fluid.particle;
 import dev.supirvast.vastir.build.Body;
 import dev.supirvast.vastir.pass.BufferSpec;
 import dev.supirvast.vastir.pass.Buffered;
+import dev.supirvast.vastir.pass.CountingSort;
 import dev.supirvast.vastir.pass.Pass;
 
 import java.util.ArrayList;
@@ -15,8 +16,8 @@ import java.util.Map;
  * with how many invocations, in order. Nothing here runs anything.
  *
  * <p>Particles carry {@code x, y, z, u, v, w, m, j} and the affine velocity {@code c00 … c22}, row by row; start
- * {@code j} at 1 and {@code C} at zero. The particles are not sorted: the scatter is direct, so their order costs
- * speed and not correctness.
+ * {@code j} at 1 and {@code C} at zero. The scatter is direct, so the particles' order costs speed and not
+ * correctness; a step made {@code sorted} has the passes that put them back in order ({@link #sort}).
  */
 public final class Flip3Step implements Buffered {
 
@@ -30,6 +31,7 @@ public final class Flip3Step implements Buffered {
     private final List<Pass> lod;
     private final List<Pass> lodTarget;
     private final List<Pass> solidLoad;
+    private final List<Pass> sort;
 
     /** A step over an {@code nx × ny × nz} grid of nodes and a fixed number of particles, without surface tension. */
     public Flip3Step(int nx, int ny, int nz, int particles) {
@@ -61,6 +63,16 @@ public final class Flip3Step implements Buffered {
      * accumulate until they are set to zero. All start undefined, so the caller writes them first.
      */
     public Flip3Step(int nx, int ny, int nz, int particles, boolean tension, boolean plastic, boolean solid) {
+        this(nx, ny, nz, particles, tension, plastic, solid, false);
+    }
+
+    /**
+     * As above, and with {@code sorted}, the passes of a sort of the particles by cell ({@link #sort}), which keeps a
+     * step fast as the fluid stirs its particles out of order. A sort moves every particle to another slot, so it is
+     * not for a step whose level of detail ({@link #lod}) is used: that keeps state by slot.
+     */
+    public Flip3Step(int nx, int ny, int nz, int particles, boolean tension, boolean plastic, boolean solid,
+                     boolean sorted) {
         if (particles < 1) {
             throw new IllegalArgumentException("a step needs particles, got " + particles);
         }
@@ -131,7 +143,8 @@ public final class Flip3Step implements Buffered {
             passes.add(new Pass("grid", Flip3.grid(nx, ny, nz), Flip3.GRID_BUFFERS, List.of(Flip3.GRID_NAMES), nodes));
         }
         if (solid) {
-            buffers.put("solid", new BufferSpec("solid", Body.F32, Flip3.SOLID_WORDS));
+            // Mapped, so the host writes where the solid is in place each interval, with no submission of its own.
+            buffers.put("solid", new BufferSpec("solid", Body.F32, Flip3.SOLID_WORDS, true));
             for (String field : List.of("gix", "giy", "giz")) {
                 buffers.put(field, new BufferSpec(field, Body.F32, nodes));
             }
@@ -151,6 +164,40 @@ public final class Flip3Step implements Buffered {
                 : new Pass("advect", Flip3.advect(nx, ny, nz), Flip3.ADVECT_BUFFERS, List.of(Flip3.ADVECT_NAMES),
                         particles));
         step = List.copyOf(passes);
+        if (sorted) {
+            List<String> particle = new ArrayList<>(List.of(Flip3.PARTICLE));
+            particle.add("stay");
+            if (plastic) {
+                particle.addAll(List.of(Plastic3.STRESS_NAMES));
+                particle.add(Plastic3.KIND);
+            }
+            List<String> moved = particle.stream().map(field -> "s" + field).toList();
+            for (String field : moved) {
+                buffers.put(field, new BufferSpec(field, Body.F32, particles));
+            }
+            int length = CountingSort.length(Flip3.sortCells(nx, ny, nz));
+            buffers.put("keys", new BufferSpec("keys", Body.I32, particles));
+            buffers.put("ranks", new BufferSpec("ranks", Body.I32, particles));
+            buffers.put("counts", new BufferSpec("counts", Body.I32, length));
+            buffers.put("starts", new BufferSpec("starts", Body.I32, length));
+            buffers.put("sums", new BufferSpec("sums", Body.I32, CountingSort.blocks(length)));
+            List<Pass> sorting = new ArrayList<>();
+            sorting.add(new Pass("sortCount", Flip3.sortCount(nx, ny, nz), Flip3.SORT_COUNT_BUFFERS,
+                    List.of("x", "y", "z", "counts", "keys", "ranks"), particles));
+            sorting.addAll(CountingSort.scan(length, "counts", "starts", "sums"));
+            List<String> permute = new ArrayList<>(List.of("keys", "ranks", "starts"));
+            permute.addAll(particle);
+            permute.addAll(moved);
+            sorting.add(new Pass("sortPermute", CountingSort.permute(particle.size()),
+                    CountingSort.permuteBuffers(particle.size()), permute, particles));
+            List<String> copy = new ArrayList<>(moved);
+            copy.addAll(particle);
+            sorting.add(new Pass("sortCopy", Flip3.copy(particle.size()), Flip3.copyBuffers(particle.size()), copy,
+                    particles));
+            sort = List.copyOf(sorting);
+        } else {
+            sort = List.of();
+        }
         lodTarget = List.of(new Pass("lodTarget", Flip3.lodTarget(particles / Flip3.GROUP), Flip3.TARGET_BUFFERS,
                 List.of(Flip3.TARGET_NAMES), Math.max(1, particles / Flip3.GROUP)));
         lod = List.of(new Pass("lod", Flip3.lod(nx, ny, nz, particles / Flip3.GROUP), Flip3.LOD_BUFFERS,
@@ -175,6 +222,15 @@ public final class Flip3Step implements Buffered {
     /** Sets each group's {@code target} from its distance to the eye in {@code view}; see {@link Flip3#lodTarget}. */
     public List<Pass> lodTarget() {
         return lodTarget;
+    }
+
+    /**
+     * With {@code sorted}, the particles sorted by the cell they are in, and copied back over themselves: count, scan,
+     * permute, copy. Run it between steps; the counts must be zero before it, which the sort itself leaves them, so
+     * zero them once when the buffers are made. Without, none.
+     */
+    public List<Pass> sort() {
+        return sort;
     }
 
     /** One step: clear, scatter, the tension's passes if it has them, grid, advect. */

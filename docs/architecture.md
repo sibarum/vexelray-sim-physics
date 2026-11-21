@@ -61,7 +61,7 @@ for.
 - **The bodies' side** is a force and torque from outside on each box (`Boxes.EXTERNAL`), applied as each substep
   begins, beside gravity: `v += h F / m`, `L += h τ`.
 
-`FloatingBoxTest` (vexelray-sim-physics-gui, `-Pphysics`) couples a 40³ fluid and one box every millisecond: a box at
+`FloatingBoxTest` (vexelray-sim-physics-gui, `-Pphysics`) couples a 40³ fluid and one box every two milliseconds (every one at first; the two settle the same): a box at
 half the water's density, let go on the surface, settles a quarter of a cell deeper than Archimedes says (the solid
 is the nodes inside it), with the water's lift 70.7 N against its weight of 70.6 N. The root `docs/TODO.md` has what
 is left.
@@ -71,7 +71,7 @@ is left.
 `vexelray-sim-physics-demo` (2026-11-18) is the first application of the two together: a box let go above still
 water. It has the same shape as each simulation's own demo. `Physics` is a component on a lane of its own, lent the
 compute queue and `Feeds`; it makes the water and the box on that queue, couples them with a `Coupling` every
-millisecond, and keeps the water's grid and the box's step in two device-written feeds once a world step. `Screen` is
+two milliseconds, and keeps the water's grid and the box's step in two device-written feeds once a world step. `Screen` is
 a `@View` with the panel and the readings: the box's height against where Archimedes puts it, the water's lift
 against its weight, the world's speed.
 

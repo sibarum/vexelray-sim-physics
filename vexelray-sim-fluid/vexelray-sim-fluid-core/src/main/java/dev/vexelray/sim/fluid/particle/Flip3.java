@@ -48,8 +48,10 @@ import static dev.supirvast.vastir.build.Body.v;
  * <p><b>The scatter is direct.</b> A particle adds to 27 nodes in four fields, 108 atomic adds, where the 2D step sums
  * runs of particles in a cell across a subgroup first. That scan carries every amount through five rounds of shuffles
  * and holds them all in registers, and at 108 amounts a lane that is more than a kernel can carry; so this first step
- * takes the collisions and pays the atomics, and the particles need no sort. A sort by cell, and a scatter that uses it, are
- * for when this is measured and too slow.
+ * takes the collisions and pays the atomics. Their order costs speed and not correctness: particles stirred out of order
+ * scatter each warp over the grid, and a step slows (by a fifth over 24,000 steps of still water at 40³), so a step can
+ * sort them by cell every so often ({@link #sortCount}, {@link Flip3Step#sort}). A scatter that uses the order is for
+ * when the atomics are measured and too slow.
  *
  * <p>Units as {@link Flip}: lengths in node spacings, velocities in node spacings per second, mass so that rest
  * density is {@code ρ₀} per node.
@@ -945,6 +947,66 @@ public final class Flip3 {
         int offset(int k, int nx, int ny) {
             return (k / 9) * nx * ny + ((k / 3) % 3) * nx + k % 3;
         }
+    }
+
+    // --- the sort by cell ------------------------------------------------------------------------------------
+
+    public static final Buffer SORT_X = new Buffer("x", 0, F32);
+    public static final Buffer SORT_Y = new Buffer("y", 1, F32);
+    public static final Buffer SORT_Z = new Buffer("z", 2, F32);
+    public static final Buffer SORT_COUNTS = new Buffer("counts", 3, Body.I32);
+    public static final Buffer SORT_KEYS = new Buffer("keys", 4, Body.I32);
+    public static final Buffer SORT_RANKS = new Buffer("ranks", 5, Body.I32);
+
+    /** Every buffer {@link #sortCount} binds, in binding order. */
+    public static final List<Buffer> SORT_COUNT_BUFFERS = List.of(SORT_X, SORT_Y, SORT_Z, SORT_COUNTS, SORT_KEYS,
+            SORT_RANKS);
+
+    /** The cells a sort by cell keys over: one for each node but the last along each axis. */
+    public static int sortCells(int nx, int ny, int nz) {
+        return (nx - 1) * (ny - 1) * (nz - 1);
+    }
+
+    /**
+     * The first pass of a {@link dev.supirvast.vastir.pass.CountingSort} of the particles by the cell they are in, row
+     * by row as the nodes are: one invocation a particle. The scatter is direct, so the order is not needed for what it
+     * computes; it is for how fast. Particles that start in order drift out of it as the fluid moves, and then each
+     * warp's 27 nodes a particle are scattered over the grid instead of shared, and a step slows (by a fifth over
+     * 24,000 steps of still water at 40³). The counts are {@code CountingSort.length(sortCells)} long and zero on entry.
+     */
+    public static Function sortCount(int nx, int ny, int nz) {
+        Body b = new Body();
+        LocalVar p = b.let("p", new Expr.InvocationId());
+        b.when(lt(v(p), new Expr.InvocationCount()), t -> {
+            LocalVar cx = t.let("cx", toInt(clamp(load(SORT_X, v(p)), f(0), f(nx - 2))));
+            LocalVar cy = t.let("cy", toInt(clamp(load(SORT_Y, v(p)), f(0), f(ny - 2))));
+            LocalVar cz = t.let("cz", toInt(clamp(load(SORT_Z, v(p)), f(0), f(nz - 2))));
+            dev.supirvast.vastir.pass.CountingSort.count(t, v(p),
+                    add(mul(add(mul(v(cz), i(ny - 1)), v(cy)), i(nx - 1)), v(cx)), SORT_COUNTS, SORT_KEYS, SORT_RANKS);
+        });
+        return function("sortCount3", b);
+    }
+
+    /** The sorted fields in, then the particle fields out, {@code fields} each. */
+    public static List<Buffer> copyBuffers(int fields) {
+        List<Buffer> buffers = new ArrayList<>();
+        for (int k = 0; k < 2 * fields; k++) {
+            buffers.add(new Buffer((k < fields ? "sorted" : "p") + (k % fields), k, F32));
+        }
+        return List.copyOf(buffers);
+    }
+
+    /** One invocation a particle: the sort's output copied back over the particles, so they keep their buffers. */
+    public static Function copy(int fields) {
+        List<Buffer> buffers = copyBuffers(fields);
+        Body b = new Body();
+        LocalVar p = b.let("p", new Expr.InvocationId());
+        b.when(lt(v(p), new Expr.InvocationCount()), t -> {
+            for (int k = 0; k < fields; k++) {
+                t.store(buffers.get(fields + k), v(p), load(buffers.get(k), v(p)));
+            }
+        });
+        return function("sortCopy3", b);
     }
 
     private static int bits(double value) {
