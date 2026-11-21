@@ -104,3 +104,8 @@ architecture). The coupling's part is the shadow: the physics lane hands the box
 so the water at a grazing angle mirrored almost nothing. It is now the water's own sky in display gamma (pale at the
 horizon, blue overhead, a dark ground below the line) with the sun's disc and a warm glow where the picture's light
 comes from. The water's far side mirrors it, and the rigid demo has the same sky.
+
+**Shadows both ways** (2026-11-20). The water's shading traces one more ray into the box's picture, from the surface
+toward the sun, and where the box is in the way the surface loses its glints and the sun's share of its scattered
+light. What the refracted ray brings back of the box under the water is dimmed by the water between that point and the
+sun, sampled from the fluid's own mass, since the box's picture lights it as though there were no water.

@@ -33,8 +33,10 @@
         need `alpha` pushed to the water's shader as well.
 - [ ] **What the water seeing the box (2026-11-19) left.** The water's reflected and refracted rays trace the box's
       picture (`SurfaceTechnique.Surroundings`). Left, roughly in order of what it would add:
-      - **The box shadows only the floor** (through `Caustics`): not the water's surface, and the water does not darken
-        the box's sides under it. One ray toward the light against the same trace would do both.
+      - **The box's shadow is hard and partial.** On the floor (`Caustics`) and the water's surface (a ray toward the
+        sun) it is the sun's disc taken as a point, so its edge is sharp; and the pool's walls and the box's own faces
+        are not shadowed by it. The box under the water is dimmed by the water between it and the sun as one number
+        for its whole colour, its sky light taken as coming the sun's way.
       - **The box receives no caustics**: its sides under the water are lit by the box picture's light as though the
         water were not there. Its faces would need photons landing on them, as the floor's do.
       - **The surface's normals carry the 40³ grid's grain**, which the refracted floor shows as a wobble finer than the

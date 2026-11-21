@@ -47,6 +47,11 @@ import java.util.List;
  * light, so the glints, and the light on the floor, are where its shading says the light comes from. That picture's
  * colours are display colours, decoded to linear to be mixed here.
  *
+ * <p>Shadows both ways. A third ray, from the surface toward the sun, asks whether a body stands in the way; where one
+ * does, the glints and the sun's share of the light the water scatters back are gone. A body under the water was lit by
+ * its own picture as though the water were not there, so what the refracted ray brings back of it is dimmed by the
+ * surface's transmission and by the water between it and the sun, sampled along the way up.
+ *
  * @param mass     {@code float mass(vec3)}, the grid sampler the field also calls; it must be in the module
  * @param light    {@code vec3 light(vec3)}, the floor's light under a point ({@link FluidField#light}), or null for a
  *                 floor lit evenly; it must be in the module
@@ -62,6 +67,11 @@ record WaterShading(Function mass, Function light, double restMass, int nx, int 
 
     /** How far off the surface, in nodes, a ray to the surroundings starts, so it does not meet the water it left. */
     private static final double LIFT = 0.5;
+
+    /** A trace's distance at or past this met nothing: the sky. */
+    private static final double SKY = 1e19;
+    /** Samples of the water between a body under it and the sun. */
+    private static final int SUN_SAMPLES = 10;
 
     /** Toward the sun: the key light the view has always had, so the water is lit from where it was. */
     private static final double[] SUN = normalise(0.575, 0.766, -0.287);
@@ -144,7 +154,10 @@ record WaterShading(Function mass, Function light, double restMass, int nx, int 
         Expr cosHalf = b.bind("cosHalf", Ir.max(Ir.dot(n, half), Ir.f(0)));
         Expr lobes = Ir.add(Ir.mul(pow(cosHalf, Ir.f(400)), Ir.f(6.0)), Ir.mul(pow(cosHalf, Ir.f(40)), Ir.f(0.25)));
         Expr facing = Ir.call(MathFn.SMOOTHSTEP, Ir.F32, Ir.f(0), Ir.f(0.1), Ir.dot(n, sun));
-        Expr glint = b.bind("glint", Ir.mul(Ir.mul(lobes, facing), fresnelAt(Ir.dot(v, half))));
+        // With surroundings, whether the sun reaches this point of the surface or a body above it stands in the way.
+        Expr lit = around == null ? Ir.f(1) : b.bind("lit", Ir.step(Ir.f(SKY), Ir.w(new Expr.Call(around.trace(),
+                List.of(Ir.add(start, Ir.scale(n, Ir.f(lift))), sun)))));
+        Expr glint = b.bind("glint", Ir.mul(Ir.mul(Ir.mul(lobes, facing), lit), fresnelAt(Ir.dot(v, half))));
 
         // Into the water, to the tiles: where the ray leaves the lined box, the nearest of its three far planes.
         Expr into = b.bind("into", Ir.call(MathFn.REFRACT, Ir.V3, Ir.neg(v), n, Ir.f(ETA)));
@@ -188,8 +201,8 @@ record WaterShading(Function mass, Function light, double restMass, int nx, int 
         Expr seen = around == null ? null : b.bind("seen", new Expr.Call(around.trace(), List.of(under, into)));
         Expr reach = around == null ? tileAt : b.bind("reach", Ir.min(Ir.w(seen), tileAt));
         Expr behind = around == null ? tiles
-                : Ir.mix(tiles, linear(Ir.xyz(seen)), Ir.broadcast(
-                        Ir.step(Ir.w(seen), Ir.sub(tileAt, Ir.f(lift))), Ir.V3));
+                : Ir.mix(tiles, Ir.mul(linear(Ir.xyz(seen)), underWater(b, Ir.add(under, Ir.scale(into, Ir.w(seen))),
+                        sun, sunUp)), Ir.broadcast(Ir.step(Ir.w(seen), Ir.sub(tileAt, Ir.f(lift))), Ir.V3));
 
         // How much water is between, in world units of rest fluid.
         Expr spacing = b.bind("spacing", Ir.div(Ir.min(reach, Ir.f(REACH)), Ir.f(REACH_SAMPLES)));
@@ -205,7 +218,7 @@ record WaterShading(Function mass, Function light, double restMass, int nx, int 
         // What the water lets through from behind it, and the colour it scatters back in place of what it took.
         Expr scatter = Ir.scale(pow(point.albedo(), Ir.broadcast(Ir.f(2.2), Ir.V3)), Ir.f(SCATTER));
         Expr wrap = Ir.clamp(Ir.div(Ir.add(Ir.dot(n, sun), Ir.f(0.4)), Ir.f(1.4)), Ir.f(0), Ir.f(1));
-        Expr lightIn = Ir.add(Ir.mul(wrap, Ir.f(0.9)), Ir.f(0.25));
+        Expr lightIn = Ir.add(Ir.mul(Ir.mul(wrap, lit), Ir.f(0.9)), Ir.f(0.25));
         Expr body = b.bind("body", Ir.add(Ir.mul(transmitted, behind),
                 Ir.scale(Ir.mul(Ir.sub(Ir.broadcast(Ir.f(1), Ir.V3), transmitted), scatter), lightIn)));
 
@@ -226,6 +239,26 @@ record WaterShading(Function mass, Function light, double restMass, int nx, int 
         Expr inside = Ir.step(farthest, Ir.f(0));
         Expr fraction = Ir.clamp(Ir.div(new Expr.Call(mass, List.of(at)), Ir.f(restMass)), Ir.f(0), Ir.f(1.5));
         return Ir.mul(fraction, inside);
+    }
+
+    /**
+     * What is left of the light on a body at {@code at}, under the water: the surface's transmission, and what the water
+     * between it and the sun absorbs, measured by walking toward the sun as far as the top of the grid's box. The body's
+     * picture lit it as though there were no water; this is the share of that which gets through.
+     */
+    private Expr underWater(Bindings b, Expr at, Expr sun, double sunUp) {
+        double cell = FluidField.cell(nx, ny, nz);
+        double top = (ny - 1) * cell / 2;
+        Expr from = b.bind("litFrom", at);
+        Expr toTop = b.bind("toTop", Ir.clamp(Ir.div(Ir.sub(Ir.f(top), Ir.y(from)), Ir.f(Math.max(sunUp, 0.05))),
+                Ir.f(0), Ir.f(REACH)));
+        Expr step = b.bind("sunStep", Ir.div(toTop, Ir.f(SUN_SAMPLES)));
+        Expr water = Ir.f(0);
+        for (int k = 0; k < SUN_SAMPLES; k++) {
+            water = Ir.add(water, b.bind("above", fill(Ir.add(from, Ir.scale(sun, Ir.mul(step, Ir.f(k + 0.5)))))));
+        }
+        Expr crossed = b.bind("crossed", Ir.mul(water, step));
+        return Ir.scale(Expr.MathCall.exp(Ir.neg(Ir.scale(vec(CLEAR_ABSORB), crossed))), Ir.f(1 - F0));
     }
 
     /** The sky along {@code direction}: zenith to horizon above, a dark ground below, softly joined at the line. */
