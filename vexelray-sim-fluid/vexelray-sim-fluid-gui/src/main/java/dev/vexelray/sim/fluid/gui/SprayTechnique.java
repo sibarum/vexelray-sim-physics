@@ -56,9 +56,10 @@ import static dev.supirvast.vastir.build.Body.vec3;
 import static dev.supirvast.vastir.build.Body.vec4;
 
 /**
- * The spray a step keeps after its light ({@link Spray}), drawn as drops: each a small ball of water facing the eye,
- * lit by the same sun as what is around it, in the same view as {@link SurfaceTechnique} and through the same lens,
- * so the two line up and occlude each other per pixel through the view's depth.
+ * The spray a step keeps after its light ({@link Spray}), drawn as drops: each a small ball facing the eye, white and
+ * diffuse, lit by the same sun as what is around it, and partly see-through ({@link #OPACITY}), blended over the rest
+ * of the view. In the same view as {@link SurfaceTechnique} and through the same lens, so the two line up, and the water
+ * and the box hide a drop behind them per pixel through the view's depth. Drawn last of the view's techniques.
  *
  * <p>A drop is two triangles, six vertices, made in the vertex stage from the vertex's index alone: the drop's place
  * is read from the feed's slot, where the step left it, so nothing is uploaded. Slots past the step's number of drops
@@ -79,8 +80,15 @@ public final class SprayTechnique implements RenderTechnique {
     /** The share of a drop's light that comes from everywhere; the rest is the sun's by the cosine. */
     private static final double AMBIENT = 0.45;
 
-    /** A drop's colour, lit: water broken into drops scatters most of the light that reaches it, so near white. */
-    private static final double[] COLOUR = {0.80, 0.88, 0.96};
+    /**
+     * How much light a drop stops through its middle. A drop stands for a centimetre of water broken into spray, which
+     * scatters what reaches it every way, so it is white and diffuse, and only partly there: what is behind shows
+     * through it, more toward its rim.
+     */
+    public static final double OPACITY = 0.7;
+
+    /** The scattering through a drop's diameter that stops {@link #OPACITY} of the light: {@code −ln(1 − OPACITY)}. */
+    private static final double SCATTER = -Math.log(1 - OPACITY);
 
     /** The push block: the eye, its yaw and pitch, the aspect, the focal length, then the sun in the eye's frame. */
     private static final int PUSH_FLOATS = 12;
@@ -129,10 +137,12 @@ public final class SprayTechnique implements RenderTechnique {
     public void realize(TechniqueContext ctx) {
         VulkanDevice device = ((VulkanTechniqueContext) ctx).device();
         GraphicsPipeline.Config config = new GraphicsPipeline.Config(0, List.of(), new long[] {ctx.bindingLayout()},
-                false, Vk.SHADER_STAGE_VERTEX_BIT | Vk.SHADER_STAGE_FRAGMENT_BIT, PUSH_BYTES, true);
+                true, Vk.SHADER_STAGE_VERTEX_BIT | Vk.SHADER_STAGE_FRAGMENT_BIT, PUSH_BYTES, true);
+        // Blended over what is drawn, so drawn after it; tested against the depth but not writing it, so drops behind
+        // one another blend in any order instead of the nearer hiding the farther.
         pipeline = new GraphicsPipeline(device, ctx.renderPass(), ctx.width(), ctx.height(),
                 vertexSpirv(), "main", fragmentSpirv(), "main",
-                ctx.hasDepth() ? config.withDepth(GraphicsPipeline.Config.Depth.TEST_AND_WRITE) : config);
+                ctx.hasDepth() ? config.withDepth(GraphicsPipeline.Config.Depth.TEST_ONLY) : config);
         commands = new DrawCommands(device);
         arena = Arena.ofConfined();
         push = arena.allocate(PUSH_BYTES, Float.BYTES);
@@ -268,22 +278,11 @@ public final class SprayTechnique implements RenderTechnique {
         Expr sy = pushed(camera, 8);
         Expr sz = pushed(camera, 9);
         LocalVar lit = b.let("lit", max(add(add(mul(v(dx), sx), mul(v(dy), sy)), mul(neg(v(nz)), sz)), f(0)));
-        // The half way between the sun and the eye, for the glint.
-        LocalVar hx = b.let("hx", sx);
-        LocalVar hy = b.let("hy", sy);
-        LocalVar hz = b.let("hz", sub(sz, f(1)));
-        LocalVar hl = b.let("hl", sqrt(max(add(add(mul(v(hx), v(hx)), mul(v(hy), v(hy))), mul(v(hz), v(hz))),
-                f(1e-8))));
-        LocalVar glint = b.let("glint", div(max(add(add(mul(v(dx), v(hx)), mul(v(dy), v(hy))),
-                mul(neg(v(nz)), v(hz))), f(0)), v(hl)));
-        for (int k = 0; k < 5; k++) {
-            b.set(glint, mul(v(glint), v(glint)));                     // to the 32nd
-        }
-        Expr light = add(f(AMBIENT), mul(f(1 - AMBIENT), v(lit)));
-        Expr rgb = vec3(add(mul(f(COLOUR[0]), light), mul(f(0.6), v(glint))),
-                add(mul(f(COLOUR[1]), light), mul(f(0.6), v(glint))),
-                add(mul(f(COLOUR[2]), light), mul(f(0.6), v(glint))));
-        b.write(colour, vec4(rgb, f(1)));
+        // Diffuse only: white, by the sky's share and the sun's cosine. The opacity is what the ball's thickness
+        // there scatters, 1 − e^(−k·t), its thickness running from the whole diameter at the middle to none at the rim.
+        LocalVar light = b.let("light", add(f(AMBIENT), mul(f(1 - AMBIENT), v(lit))));
+        LocalVar alpha = b.let("alpha", sub(f(1), Expr.MathCall.exp(mul(f(-SCATTER), v(nz)))));
+        b.write(colour, vec4(vec3(v(light), v(light), v(light)), v(alpha)));
         LocalVar z = b.let("z", f(1));
         b.when(not(gt(v(r2), f(1))), t -> t.set(z, depth.ofViewZ(sub(v(centre), mul(f(radius), v(nz))))));
         b.write(Builtin.FRAG_DEPTH, v(z));
