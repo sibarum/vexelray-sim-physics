@@ -33,10 +33,10 @@
         need `alpha` pushed to the water's shader as well.
 - [ ] **What the water seeing the box (2026-11-19) left.** The water's reflected and refracted rays trace the box's
       picture (`SurfaceTechnique.Surroundings`). Left, roughly in order of what it would add:
-      - **The box's shadow is hard and partial.** On the floor (`Caustics`) and the water's surface (a ray toward the
-        sun) it is the sun's disc taken as a point, so its edge is sharp (the walls take it too, through `Caustics`); and
-        the box's own faces above the water are not shadowed by it. The box under the water is dimmed by the water between it and the sun as one number
-        for its whole colour, its sky light taken as coming the sun's way.
+      - **The box's sky light under the water is one number.** What the box's picture gives a face from everywhere is
+        dimmed by the water between it and the sun, as though the sky's light came the sun's way. (Its shadows, on the
+        floor, the walls and the water, are sharp because the sun is: half a degree across, its penumbra from a box a few
+        centimetres up is about a millimetre at the floor, under a texel. The picture's own sun disc is drawn larger.)
       - **The box's light under the water is faint and coarse.** The photons that meet the box land on its faces
         (`Caustics`, 32² texels a face) and the water's shader relights what its refracted ray sees of the box with
         them, against the box picture's own light (`Surroundings.ambient`). It shows little here: the sun is high, so the
