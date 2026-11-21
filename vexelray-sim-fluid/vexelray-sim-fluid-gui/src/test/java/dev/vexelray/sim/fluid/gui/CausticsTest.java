@@ -21,6 +21,7 @@ class CausticsTest {
     private static final int DEPTH = 14;
     private static final int PPC = 8;
     private static final double CELL = 1.0 / (N - 1);
+    private static final int WALL = (int) Flip3.WALL;
 
     @Test
     void stillWaterLightsTheFloorEvenly() {
@@ -39,8 +40,8 @@ class CausticsTest {
                         expected, stats[1]);
                 assertEquals(expected, stats[0], 0.1 * expected, "channel " + channel + "'s mean");
                 // Even to within the particles' grain: a step after loading, the 3 × 3 smoothing lets through a spread of
-                // about a sixth, which the drawn surface has too.
-                assertTrue(stats[1] < 0.25 * stats[0], "channel " + channel + " is uneven: " + stats[1]);
+                // about a tenth, which the drawn surface has too.
+                assertTrue(stats[1] < 0.15 * stats[0], "channel " + channel + " is uneven: " + stats[1]);
             }
         }
     }
@@ -100,6 +101,46 @@ class CausticsTest {
             System.out.printf("face toward the sun %.4f (open %.4f), away %.4f%n", toward, open, away);
             assertTrue(toward < 1.02 * open && toward > 0.6 * open, "toward the sun: " + toward + " against " + open);
             assertTrue(away < 0.02 * toward, "away from the sun: " + away);
+        }
+    }
+
+    /**
+     * A box floating turned in the water empties the grid under it, where the surface a column finds is the box's
+     * underside. The surface the photons are traced through is the water's level everywhere, under the box too, filled
+     * in from around it: a column left at the underside, or the floor, would be a cliff the bicubic surface reaches from
+     * outside, and the light it bends draws stripes.
+     */
+    @Test
+    void aBoxInTheWaterLeavesTheSurfaceWhole() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = still(context);
+             Caustics light = water.caustics(1, 128, 384)) {
+            double middle = (N - 1) * CELL / 2;
+            double turn = Math.toRadians(20);
+            Solid box = new Solid(middle, (Flip3.WALL + DEPTH) * CELL, middle, 0, Math.sin(turn / 2), 0,
+                    Math.cos(turn / 2), 9 * CELL, 3 * CELL, 9 * CELL, 0, 0, 0, 0, 0, 0);
+            water.solid(box, CELL);
+            water.advance(20);
+            light.run(0.35, 0.85, 0.4, 1, box, CELL);
+            float[] surface = light.surface();
+            // The box, dropped into still water at once, stirs it, so the level is not flat; but between neighbouring
+            // columns waves of this grid rise a fraction of a node, and a column left at the box's underside (three
+            // nodes down) or the floor (fourteen) would be a cliff.
+            double lowest = Double.MAX_VALUE;
+            double steepest = 0;
+            for (int row = WALL + 1; row < N - WALL - 2; row++) {
+                for (int col = WALL + 1; col < N - WALL - 2; col++) {
+                    double here = surface[row * N + col];
+                    lowest = Math.min(lowest, here);
+                    steepest = Math.max(steepest, Math.max(Math.abs(surface[row * N + col + 1] - here),
+                            Math.abs(surface[(row + 1) * N + col] - here)));
+                }
+            }
+            System.out.printf("surface: lowest %.2f nodes (the box's underside at %.1f), steepest step %.2f%n",
+                    lowest, Flip3.WALL + DEPTH - 3, steepest);
+            assertTrue(steepest < 1, "a step of " + steepest + " nodes between neighbouring columns");
+            assertTrue(lowest > Flip3.WALL + DEPTH - 3, "the surface reaches down to " + lowest + " nodes");
         }
     }
 

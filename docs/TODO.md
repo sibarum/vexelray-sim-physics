@@ -43,8 +43,6 @@
         sides take it at a glancing angle, and the box is only about 8 cm under. A face's map is about 1 cm a texel on
         this box. The relighting takes the box picture's colour as albedo times light in display values, which is that
         picture's model but not a linear one.
-      - **Rainbow stripes on the floor near the near wall** show in some views right after the box drops: not yet
-        looked into, and they may be older than the light on the box.
       - **The surface's normals carry the 40³ grid's grain**, which the refracted floor shows as a wobble finer than the
         waves, and which the floor's light shows too, as a faint pattern on still water that changes every step.
         Sampling the grid tricubically, or blurring the mass once before both the march and `Caustics`, would smooth

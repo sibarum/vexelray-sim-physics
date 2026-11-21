@@ -15,6 +15,11 @@ cannot be fixed from here at all.
       - **The surface is a height a column**, the topmost crossing of half of rest: an overhang, a plunging front or a
         drop above the water takes its column's light from the wrong place. Right for a pool and a floating box, not for
         the dam break's front.
+      - **The columns at the walls and under a solid are filled, not found.** Their crossing is the grid's (less mass
+        beside a wall, so a groove a node and a half deep) or the solid's underside, either of which focused light into
+        stripes; `Caustics` fills them from the water further in (`fillKernel`, about half the grid's width of passes).
+        A real meniscus or the water drawn down beside a moving body is lost with them, and the passes would want a
+        smarter fill (a distance field, or one pass at a coarser grid) on a grid much larger than 40³.
       - **The light is blurred by the 256² map**, about 4 mm a texel on a metre's tank, and its lines by the 3 × 3
         smoothing of the height; ripples shorter than about three nodes do not focus. The pattern is that of the waves
         the grid has, which at 40³ are a few centimetres and longer.

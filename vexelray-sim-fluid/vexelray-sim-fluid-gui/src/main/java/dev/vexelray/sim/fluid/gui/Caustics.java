@@ -40,6 +40,7 @@ import static dev.supirvast.vastir.build.Body.mod;
 import static dev.supirvast.vastir.build.Body.mul;
 import static dev.supirvast.vastir.build.Body.neg;
 import static dev.supirvast.vastir.build.Body.not;
+import static dev.supirvast.vastir.build.Body.or;
 import static dev.supirvast.vastir.build.Body.sqrt;
 import static dev.supirvast.vastir.build.Body.sub;
 import static dev.supirvast.vastir.build.Body.toFloat;
@@ -57,7 +58,7 @@ import static dev.supirvast.vastir.build.Body.v;
  *   <li><b>The surface's height</b>, column by column: the topmost node where the mass crosses half of rest, between
  *       nodes by the two masses. A column with no water has its height at the floor. The same pass copies the grid
  *       into the buffer the picture is kept from. A column whose crossing is inside the solid (the solid's underside,
- *       where a body floats) is marked, and the smoothing fills it from the water within two columns, so the water's
+ *       where a body floats) is marked, and passes of a fill carry the water's level in from around it, so the water's
  *       level runs in under the solid's edge instead of being pulled down to its underside.</li>
  *   <li><b>Smoothed</b>, by a 3 × 3 binomial over the columns. The grid's particles leave a grain in the height of a
  *       few hundredths of a node, which a surface traced exactly would turn into a speckle of light that changes every
@@ -168,6 +169,8 @@ public final class Caustics implements AutoCloseable {
         KernelHandle surface = register(heightsKernel(restMass), List.of(
                 column("gm", 0, F32, nx * ny * nz), column("height", 1, F32, columns),
                 column("shown", 2, F32, words(nx, ny, nz, map)), column("params", 3, F32, PARAM_WORDS)));
+        KernelHandle fill = register(fillKernel(), List.of(
+                column("height", 0, F32, columns), column("filled", 1, F32, columns)));
         KernelHandle blur = register(smoothKernel(), List.of(
                 column("height", 0, F32, columns), column("smooth", 1, F32, columns)));
         KernelHandle clear = register(clearKernel(), List.of(column("count", 0, I32, texels)));
@@ -180,8 +183,13 @@ public final class Caustics implements AutoCloseable {
         KernelHandle resolveFaces = register(faceResolveKernel(), List.of(
                 column("faceCount", 0, I32, faceTexels), column("params", 1, F32, PARAM_WORDS),
                 column("shown", 2, F32, words(nx, ny, nz, map))));
-        sequence = accelerator.sequence()
-                .dispatch(surface, List.of(mass, heights, shown, params), columns)
+        DispatchSequence.Builder steps = accelerator.sequence()
+                .dispatch(surface, List.of(mass, heights, shown, params), columns);
+        // The solid's columns filled from the water's edge in, a column a pass, there and back, ending in heights.
+        for (int pass = 0; pass < fillPasses(nx, nz); pass++) {
+            steps.dispatch(fill, pass % 2 == 0 ? List.of(heights, smooth) : List.of(smooth, heights), columns);
+        }
+        sequence = steps
                 .dispatch(blur, List.of(heights, smooth), columns)
                 .dispatch(clear, List.of(counts), texels)
                 .dispatch(clearFaces, List.of(faceCounts), faceTexels)
@@ -252,6 +260,19 @@ public final class Caustics implements AutoCloseable {
         float[] out = new float[words.length - offset];
         for (int k = 0; k < out.length; k++) {
             out[k] = Float.intBitsToFloat(words[offset + k]);
+        }
+        return out;
+    }
+
+    /** The surface's height a column, smoothed, as the last run traced it, in nodes: a readback, for tests. */
+    float[] surface() {
+        if (last != null) {
+            last.await();
+        }
+        int[] words = smooth.read();
+        float[] out = new float[words.length];
+        for (int k = 0; k < out.length; k++) {
+            out[k] = Float.intBitsToFloat(words[k]);
         }
         return out;
     }
@@ -335,20 +356,69 @@ public final class Caustics implements AutoCloseable {
             });
             LocalVar surface = t.let("surface", max(v(top), f(LINING)));
             // Where the solid is in the water, the crossing a column finds is the solid's underside, not a surface:
-            // marked, for the smoothing to fill from the water around.
+            // marked, for the fill to carry the water's level in from around.
             Box box = Box.load(t, param, 4);
             t.when(and(gt(load(param, i(PARAM_WORDS - 1)), f(0.5)),
                     box.contains(t, "in", toFloat(v(col)), v(surface), toFloat(v(row)), COVERED_MARGIN)),
+                    s -> s.set(surface, f(COVERED)));
+            // So is the column next to a wall, and the walls': the grid holds less mass beside a wall than the water
+            // there has, so the crossing there sits up to a node and a half low, a groove along every wall that
+            // would focus the light into bright lines at the walls' feet.
+            int edge = (int) LINING + 1;
+            t.when(or(or(not(gt(v(col), i(edge))), not(lt(v(col), i(nx - 1 - edge)))),
+                    or(not(gt(v(row), i(edge))), not(lt(v(row), i(nz - 1 - edge))))),
                     s -> s.set(surface, f(COVERED)));
             t.store(height, v(c), v(surface));
         });
         return new Function("causticsHeights", new Type.FunctionType(Type.VOID, List.of()), b.finish());
     }
 
+    /** Passes of {@link #fillKernel} that reach any column from the water's edge: an even number, ending where begun. */
+    static int fillPasses(int nx, int nz) {
+        int reach = (Math.max(nx, nz) + 1) / 2;
+        return reach + reach % 2;
+    }
+
     /**
-     * One invocation a column: a 3 × 3 binomial of the heights, the columns held inside the walls, over the columns
-     * that are water's surface; a column the solid covers takes the mean of the surface within two columns of it,
-     * which carries the water's level in under the solid's edge, where a photon's bicubic reads it.
+     * One invocation a column, one pass of filling the solid's columns from the water's edge in: a column with a
+     * height keeps it; a marked one takes the mean of its marked-free neighbours of the 3 × 3 around, or stays marked
+     * if it has none yet. Enough passes carry the water's level under the whole solid, so a photon's bicubic near the
+     * solid, which reads two columns in, never reads a height that is not the water's.
+     */
+    private Function fillKernel() {
+        Buffer height = new Buffer("height", 0, F32);
+        Buffer out = new Buffer("filled", 1, F32);
+        Body b = new Body();
+        LocalVar c = b.let("c", new Expr.InvocationId());
+        b.when(lt(v(c), i(nx * nz)), t -> {
+            LocalVar centre = t.let("centre", load(height, v(c)));
+            LocalVar filled = t.let("filled", v(centre));
+            t.when(lt(v(centre), f(COVERED / 2)), covered -> {
+                LocalVar col = covered.let("col", toFloat(mod(v(c), i(nx))));
+                LocalVar row = covered.let("row", toFloat(div(v(c), i(nx))));
+                LocalVar sum = covered.let("sum", f(0));
+                LocalVar count = covered.let("count", f(0));
+                for (int a = -1; a <= 1; a++) {
+                    for (int d = -1; d <= 1; d++) {
+                        Expr x = inside(add(v(col), f(a)), nx);
+                        Expr z = inside(add(v(row), f(d)), nz);
+                        LocalVar h = covered.let("h" + (a + 1) + (d + 1), load(height, toInt(add(mul(z, f(nx)), x))));
+                        covered.when(gt(v(h), f(COVERED / 2)), s -> {
+                            s.set(sum, add(v(sum), v(h)));
+                            s.set(count, add(v(count), f(1)));
+                        });
+                    }
+                }
+                covered.when(gt(v(count), f(0)), s -> s.set(filled, div(v(sum), v(count))));
+            });
+            t.store(out, v(c), v(filled));
+        });
+        return new Function("causticsFill", new Type.FunctionType(Type.VOID, List.of()), b.finish());
+    }
+
+    /**
+     * One invocation a column: a 3 × 3 binomial of the heights, the columns held inside the walls. A column still
+     * marked, where no water was anywhere to fill it from, is the floor.
      */
     private Function smoothKernel() {
         Buffer height = new Buffer("height", 0, F32);
@@ -359,33 +429,16 @@ public final class Caustics implements AutoCloseable {
         b.when(lt(v(c), i(nx * nz)), t -> {
             LocalVar col = t.let("col", toFloat(mod(v(c), i(nx))));
             LocalVar row = t.let("row", toFloat(div(v(c), i(nx))));
-            LocalVar sum = t.let("sum", f(0));
-            LocalVar weight = t.let("weight", f(0));
-            LocalVar near = t.let("near", f(0));
-            LocalVar nearCount = t.let("nearCount", f(0));
-            for (int a = -2; a <= 2; a++) {
-                for (int d = -2; d <= 2; d++) {
+            Expr sum = f(0);
+            for (int a = -1; a <= 1; a++) {
+                for (int d = -1; d <= 1; d++) {
                     Expr x = inside(add(v(col), f(a)), nx);
                     Expr z = inside(add(v(row), f(d)), nz);
-                    LocalVar h = t.let("h" + (a + 2) + (d + 2), load(height, toInt(add(mul(z, f(nx)), x))));
-                    final boolean inner = Math.abs(a) <= 1 && Math.abs(d) <= 1;
-                    final double w = inner ? binomial[a + 1] * binomial[d + 1] / 16.0 : 0;
-                    t.when(gt(v(h), f(COVERED / 2)), s -> {
-                        s.set(near, add(v(near), v(h)));
-                        s.set(nearCount, add(v(nearCount), f(1)));
-                        if (inner) {
-                            s.set(sum, add(v(sum), mul(f(w), v(h))));
-                            s.set(weight, add(v(weight), f(w)));
-                        }
-                    });
+                    Expr h = max(load(height, toInt(add(mul(z, f(nx)), x))), f(LINING));
+                    sum = add(sum, mul(f(binomial[a + 1] * binomial[d + 1] / 16.0), h));
                 }
             }
-            LocalVar centre = t.let("centre", load(height, v(c)));
-            LocalVar smoothed = t.let("smoothed", f(LINING));
-            t.when(gt(v(nearCount), f(0)), s -> s.set(smoothed, div(v(near), v(nearCount))));
-            t.when(and(gt(v(centre), f(COVERED / 2)), gt(v(weight), f(0))),
-                    s -> s.set(smoothed, div(v(sum), v(weight))));
-            t.store(out, v(c), v(smoothed));
+            t.store(out, v(c), sum);
         });
         return new Function("causticsSmooth", new Type.FunctionType(Type.VOID, List.of()), b.finish());
     }
