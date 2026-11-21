@@ -144,6 +144,9 @@ public final class Caustics implements AutoCloseable {
     private final ResidentBuffer blurred;
     private final ResidentBuffer shown;
     private final List<KernelHandle> kernels = new ArrayList<>();
+    /** The spray's particles, or null for none; and the counter its pick takes slots from. */
+    private final Spray.Source spray;
+    private final ResidentBuffer counter;
     private final DispatchSequence sequence;
     private Completion last;
 
@@ -154,6 +157,13 @@ public final class Caustics implements AutoCloseable {
      */
     Caustics(Accelerator accelerator, ResidentBuffer mass, int nx, int ny, int nz, double restMass, int map,
              int photons) {
+        this(accelerator, mass, nx, ny, nz, restMass, map, photons, null);
+    }
+
+    /** As above, and the spray picked from {@code spray}'s particles and kept after the light, if it is not null. */
+    Caustics(Accelerator accelerator, ResidentBuffer mass, int nx, int ny, int nz, double restMass, int map,
+             int photons, Spray.Source spray) {
+        this.spray = spray;
         this.accelerator = accelerator;
         this.nx = nx;
         this.ny = ny;
@@ -171,14 +181,14 @@ public final class Caustics implements AutoCloseable {
         faceCounts = accelerator.allocate(I32, faceTexels);
         int wallTexels = 3 * 4 * WALL_MAP * WALL_MAP;
         wallCounts = accelerator.allocate(I32, wallTexels);
-        shown = accelerator.allocate(F32, words(nx, ny, nz, map));
+        shown = accelerator.allocate(F32, words());
 
         blurred = accelerator.allocate(F32, nx * ny * nz);
         KernelHandle grid = register(gridKernel(), List.of(
                 column("gm", 0, F32, nx * ny * nz), column("blurred", 1, F32, nx * ny * nz)));
         KernelHandle surface = register(heightsKernel(restMass), List.of(
                 column("gm", 0, F32, nx * ny * nz), column("height", 1, F32, columns),
-                column("shown", 2, F32, words(nx, ny, nz, map)), column("params", 3, F32, PARAM_WORDS)));
+                column("shown", 2, F32, words()), column("params", 3, F32, PARAM_WORDS)));
         KernelHandle fill = register(fillKernel(), List.of(
                 column("height", 0, F32, columns), column("filled", 1, F32, columns)));
         KernelHandle blur = register(smoothKernel(), List.of(
@@ -191,16 +201,40 @@ public final class Caustics implements AutoCloseable {
                 column("count", 2, I32, texels), column("faceCount", 3, I32, faceTexels),
                 column("wallCount", 4, I32, wallTexels)));
         KernelHandle resolve = register(resolveKernel(), List.of(
-                column("count", 0, I32, texels), column("shown", 1, F32, words(nx, ny, nz, map))));
+                column("count", 0, I32, texels), column("shown", 1, F32, words())));
         KernelHandle resolveFaces = register(faceResolveKernel(), List.of(
                 column("faceCount", 0, I32, faceTexels), column("params", 1, F32, PARAM_WORDS),
-                column("shown", 2, F32, words(nx, ny, nz, map))));
+                column("shown", 2, F32, words())));
         KernelHandle resolveWalls = register(wallResolveKernel(), List.of(
                 column("wallCount", 0, I32, wallTexels), column("params", 1, F32, PARAM_WORDS),
-                column("shown", 2, F32, words(nx, ny, nz, map))));
+                column("shown", 2, F32, words())));
         DispatchSequence.Builder steps = accelerator.sequence()
                 .dispatch(grid, List.of(mass, blurred), nx * ny * nz)
                 .dispatch(surface, List.of(blurred, heights, shown, params), columns);
+        if (spray != null) {
+            // The spray, from the smoothed grid the picture draws, after the grid in what is kept.
+            int offset = words(nx, ny, nz, map);
+            counter = accelerator.allocate(I32, 1);
+            List<KernelColumn> pickColumns = new ArrayList<>(List.of(column("blurred", 0, F32, nx * ny * nz),
+                    column("counter", 1, I32, 1)));
+            for (int k = 0; k < Spray.PARTICLE.length; k++) {
+                pickColumns.add(column(Spray.PARTICLE[k], 2 + k, F32, spray.particles()));
+            }
+            pickColumns.add(column("shown", 9, F32, words()));
+            KernelHandle pick = register(Spray.pick(nx, ny, nz, spray.particles(), spray.cap(), restMass, offset),
+                    pickColumns);
+            KernelHandle clearCounter = register(clearKernel(), List.of(column("count", 0, I32, 1)));
+            KernelHandle publish = register(Spray.publish(spray.cap(), offset), List.of(
+                    column("counter", 0, I32, 1), column("shown", 1, F32, words())));
+            List<ResidentBuffer> pickBuffers = new ArrayList<>(List.of(blurred, counter));
+            pickBuffers.addAll(spray.buffers());
+            pickBuffers.add(shown);
+            steps.dispatch(clearCounter, List.of(counter), 1)
+                    .dispatch(pick, pickBuffers, spray.particles())
+                    .dispatch(publish, List.of(counter, shown), 1);
+        } else {
+            counter = null;
+        }
         // The solid's columns filled from the water's edge in, a column a pass, there and back, ending in heights.
         for (int pass = 0; pass < fillPasses(nx, nz); pass++) {
             steps.dispatch(fill, pass % 2 == 0 ? List.of(heights, smooth) : List.of(smooth, heights), columns);
@@ -238,12 +272,17 @@ public final class Caustics implements AutoCloseable {
 
     /** The words this keeps a step in. */
     public int words() {
-        return words(nx, ny, nz, map);
+        return words(nx, ny, nz, map) + (spray != null ? Spray.words(spray.cap()) : 0);
     }
 
     /** Texels along a side of the floor's map. */
     public int map() {
         return map;
+    }
+
+    /** How many drops of spray this keeps at most, after the light: none if it keeps none. */
+    public int spray() {
+        return spray != null ? spray.cap() : 0;
     }
 
     /**
@@ -328,6 +367,25 @@ public final class Caustics implements AutoCloseable {
         return out;
     }
 
+    /**
+     * The spray as the last run left it: the number of drops, then {@link Spray#DROP} words a drop for that many. A
+     * readback, for tests.
+     */
+    float[] drops() {
+        if (last != null) {
+            last.await();
+        }
+        int[] words = shown.read();
+        int offset = words(nx, ny, nz, map);
+        int count = (int) Float.intBitsToFloat(words[offset]);
+        float[] out = new float[1 + Spray.DROP * count];
+        out[0] = count;
+        for (int k = 1; k < out.length; k++) {
+            out[k] = Float.intBitsToFloat(words[offset + Spray.HEADER + k - 1]);
+        }
+        return out;
+    }
+
     /** A keeper of what {@link #run} leaves, grid and light, in {@code feed}: a step of {@link #words} words. */
     public FeedKeeper keeper(Feed feed) {
         return FeedKeeper.beside(accelerator, shown, feed);
@@ -345,6 +403,9 @@ public final class Caustics implements AutoCloseable {
         }
         for (ResidentBuffer buffer : List.of(params, blurred, heights, smooth, counts, faceCounts, wallCounts, shown)) {
             buffer.close();
+        }
+        if (counter != null) {
+            counter.close();
         }
     }
 

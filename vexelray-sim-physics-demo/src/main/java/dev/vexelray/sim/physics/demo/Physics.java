@@ -11,6 +11,7 @@ import dev.vexelray.sim.core.coupling.Solid;
 import dev.vexelray.sim.core.gui.AppCompute;
 import dev.vexelray.sim.core.gui.FeedKeeper;
 import dev.vexelray.sim.fluid.gui.Caustics;
+import dev.vexelray.sim.fluid.gui.Spray;
 import dev.vexelray.sim.fluid.gui.ParticleSimulation3;
 import dev.vexelray.sim.fluid.particle.Flip3;
 import dev.vexelray.sim.physics.Coupling;
@@ -287,7 +288,7 @@ public final class Physics implements AutoCloseable {
             box = new BoxSimulation(context, new BoxStep(1, 1));
         }
         coupling = new Coupling(fluid, new CoupledBoxes(box, Physics::boxParams), 0, EXCHANGE);
-        caustics = water.caustics(1, Caustics.MAP, Caustics.PHOTONS);
+        caustics = water.caustics(1, Caustics.MAP, Caustics.PHOTONS, Spray.CAP);
         waterFeed = feeds.buffers(SLOTS, FeedKeeper.bytes(caustics.words()), writer);
         waterKeeper = caustics.keeper(waterFeed);
         generations.put(++generation, waterFeed);
@@ -299,7 +300,7 @@ public final class Physics implements AutoCloseable {
             boxFeed = feeds.buffers(SLOTS, FeedKeeper.bytes(box.shownWords()), writer);
             boxKeeper = FeedKeeper.beside(box.accelerator(), box.shown(), boxFeed);
         }
-        shown.send(new Shown(generation, waterFeed, boxFeed, n, caustics.map(), WIDTH));
+        shown.send(new Shown(generation, waterFeed, boxFeed, n, caustics.map(), caustics.spray(), WIDTH));
     }
 
     /** The window draws generation {@code id} now: the water's feeds before it are closed, as nothing will show them. */

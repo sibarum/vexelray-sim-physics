@@ -20,6 +20,7 @@ import dev.vexelray.sim.core.gui.DemoLook;
 import dev.vexelray.sim.core.gui.Orbit;
 import dev.vexelray.sim.core.gui.OrbitControl;
 import dev.vexelray.sim.core.gui.Pick;
+import dev.vexelray.sim.fluid.gui.SprayTechnique;
 import dev.vexelray.sim.fluid.gui.SurfaceTechnique;
 import dev.vexelray.sim.physics.demo.Messages.Act;
 import dev.vexelray.sim.physics.demo.Messages.Clock;
@@ -303,14 +304,18 @@ final class Screen implements AutoCloseable {
         SurfaceTechnique.Surroundings around = new SurfaceTechnique.Surroundings(
                 RigidTechnique.surroundings(Shape.BOXES, "boxes", SurfaceTechnique.SURROUNDINGS_BINDING, 1, extent),
                 light[0], light[1], light[2], RigidTechnique.ambient());
-        SurfaceTechnique water = new SurfaceTechnique(new SurfaceTechnique.Grid(s.nodes(), s.nodes(), s.nodes(), 1, s.light()),
-                orbit, RigidTechnique.FOCAL_LENGTH, around);
+        SurfaceTechnique.Grid grid = new SurfaceTechnique.Grid(s.nodes(), s.nodes(), s.nodes(), 1, s.light(), s.spray());
+        SurfaceTechnique water = new SurfaceTechnique(grid, orbit, RigidTechnique.FOCAL_LENGTH, around);
         box.depth(water.depthNear(), water.depthFar());
+        // The drops thrown clear of the surface, which the march cannot show, through the same lens and depth.
+        SprayTechnique spray = new SprayTechnique(grid, orbit, RigidTechnique.FOCAL_LENGTH, water.depthNear(),
+                water.depthFar(), light);
         Surface.Rgb sky = SurfaceTechnique.sky();
-        TechniqueView made = TechniqueView.of(params, box, water)
+        TechniqueView made = TechniqueView.of(params, box, water, spray)
                 .bind(box, RigidTechnique.SHOWN, s.box())
                 .bind(water, SurfaceTechnique.GRID, s.water())
                 .bind(water, SurfaceTechnique.SURROUNDINGS, s.box())
+                .bind(spray, SprayTechnique.GRID, s.water())
                 .depth(true)
                 .clear((float) sky.r(), (float) sky.g(), (float) sky.b(), 1f);
         canvas.arrange(new TechniquePane(gui, made).node());

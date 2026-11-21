@@ -47,8 +47,9 @@
           particle has nothing bringing its `J` back. A `J` let go toward rest where it is stretched might keep both.
         - *The grid is coarse*: at 40 nodes a cell is 2.56 cm. At 64 the ripples sharpen and the cube plunges 6 cm
           deeper, but a world step is 105 ms, 16% of real time.
-        Still left: **no spray at any size**. The picture is the grid's masses, smoothed once (`de1db95`), so a few
-        particles thrown clear make no drop; spray would need the particles drawn where the grid is thin.
+        Spray is drawn since 2026-11-21: the particles where the smoothed grid holds under a quarter of rest, as drops
+        (`Spray`, `SprayTechnique`; what they still lack is in vexelray-sim-fluid's TODO). At 40 nodes what it shows is
+        mostly water hanging off a box pulled out, and a drop or two off a wave's peak: the grid throws little else.
       - **The settings panel scrolls** since the water's two rows: the light's is under the fold at the first size.
       - **No native image and no installer**: vexelray-dist ships the fluid and rigid demos, not this one.
       - **The box's picture does not blend between steps**: its `alpha` param stays at zero, a millisecond behind,

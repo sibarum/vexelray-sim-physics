@@ -85,7 +85,7 @@ final class Messages {
      */
     static final Topic<Shown> SHOWN_TOPIC = Topic.edge(Shown.class);
 
-    record Shown(long id, Feed water, Feed box, int nodes, int light, double width) {
+    record Shown(long id, Feed water, Feed box, int nodes, int light, int spray, double width) {
     }
 
     /** The window draws generation {@code id} now, so the water's feeds before it may close. An edge. */

@@ -24,6 +24,16 @@ cannot be fixed from here at all.
         4%. It rounds the water's edges by about a node and thins a sheet one node thick toward the iso level; the dam
         break's thin spread still shows whole at 40³, but a finer splash would lose its finest drops. It runs only where
         `Caustics` does, which every 3D picture of the demos is.
+      - **Spray is drawn as drops** (`Spray`, `SprayTechnique`, 2026-11-21): each particle where the smoothed grid holds
+        under `Spray.THIN` (a quarter) of rest, up to `Spray.CAP`, as a lit ball a third of a node across. Left:
+        - *Only the coupled demo draws it.* The fluid demo's 3D run (`BoxRun`) would need `caustics(..., Spray.CAP)`,
+          the spray in its `Grid`, and a `SprayTechnique` in its view.
+        - *A drop is not in the light*: it casts no shadow or light on the floor, and the water's reflected and
+          refracted rays do not see it.
+        - *Between a quarter and a half of rest nothing is drawn*: a particle there is neither surface nor drop, so a
+          sheet thinning out shows a gap before its drops. Lowering `THIN` toward the iso speckles the surface's skin.
+        - *A drop is a ball whatever its speed*; fast spray would read better stretched along its velocity, which the
+          feed holds only as a speed (a drop's fourth word), not a direction.
       - **The columns at the walls and under a solid are filled, not found.** Their crossing is the grid's (less mass
         beside a wall, so a groove a node and a half deep) or the solid's underside, either of which focused light into
         stripes; `Caustics` fills them from the water further in (`fillKernel`, about half the grid's width of passes).
