@@ -30,10 +30,6 @@
         the picture nor the compute queue the demo is lent costs anything measurable. Recording an exchange as one
         submission (namespaced buffers, above), the body's state and load passed on the device, would take the idle
         out; fewer particles a cell, as the fluid demo's control has it, would halve the water's share.
-      - **Closing it sometimes faults**: twice in about thirty runs (2026-11-20), the log has the logic lane throw a
-        `RejectedExecutionException` from a delivery as it stops, a `Timer` task refused by an executor already
-        terminated, and the shutdown reported as a fault. `Physics.step` asks the timer for its next step; a step
-        delivered after the timer has stopped is the likely way in. Not looked at further.
       - **No native image and no installer**: vexelray-dist ships the fluid and rigid demos, not this one.
       - **The box's picture does not blend between steps**: its `alpha` param stays at zero, a millisecond behind,
         which shows nothing at 60 Hz but would at a slower exchange. The water's trace of it
