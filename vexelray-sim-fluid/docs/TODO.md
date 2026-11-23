@@ -27,8 +27,9 @@ cannot be fixed from here at all.
       - **Bubbles** (`Bubbles`, `BubbleTechnique`, 2026-11-23, in place of the spray's drops): air entrained where a
         surface particle moves faster than `Bubbles.SLOW`, a log-normal of radii, rising at Stokes's and Mendelson's
         terminal speed with the grid's flow, floating on the smoothed surface, drawn together by the capillary pull
-        (`F = 2πσ q₁q₂ K₁(d/ℓc)/ℓc`), kept only touching by a contact solve, gathering into clumps,
-        and burst at a drawn lifetime. Held by `BubblesTest`. Left:
+        (`F = 2πσ q₁q₂ K₁(d/ℓc)/ℓc`), kept only touching by a contact solve, gathering into clumps, climbing the
+        meniscus where the water wets the walls and the box's sides (2026-11-23), and burst at a drawn lifetime. Held by
+        `BubblesTest`. Left:
         - *Clumps sort only weakly.* The contacts are solved at the speed's level (`Bubbles.contact`), so a large bubble
           pulled in shoves small ones aside and a clump's forces sum to nothing; but after 20 s the larger half of a
           clump sits 0.93 to 0.98 as far from its middle as the smaller, pooled over three strewings, and one strewing
@@ -48,8 +49,10 @@ cannot be fixed from here at all.
         - *Bubbles do not merge* where their films meet.
         - *Overlaps up to about a fourteenth of a pair's reach are left* (`BubblesTest` allows 15%): a small bubble pressed a
           little flat between large ones.
-        - *A bubble the box takes in is popped*, so the air trapped under a box, which would gather under it and slip
-          out at its edges, is lost.
+        - *A rising bubble the box takes in is popped*, so the air trapped under a box, which would gather under it and
+          slip out at its edges, is lost. A floating one is held against the box's side (2026-11-23).
+        - *The walls and the box are wetted alike*, at glass's 30° (`Bubbles.CONTACT_ANGLE`), so bubbles climb to both. A
+          waxed or plastic box (90° or more) would push them off instead; the angle would be the solid's to say.
         - *How much air is entrained is a tuning* (`RATE`, `SLOW`, `BAND`), as in the paper the model is from: set by eye so a
           toss of the box leaves bubbles enough to see round it (`RATE` 40, `SLOW` 0.4 m/s).
         - *The water does not feel them*, and they are not in the light, its reflections, or the floor's caustics.

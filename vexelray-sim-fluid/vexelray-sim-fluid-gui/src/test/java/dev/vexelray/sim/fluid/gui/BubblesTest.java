@@ -212,6 +212,67 @@ class BubblesTest {
         }
     }
 
+    @Test
+    void aBubbleNearAWallClimbsToItAndTouches() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = water(context, 0);
+             Caustics light = water.caustics(1, 128, 384, CAP)) {
+            run(light, 0);
+            int slot = longLived(0);
+            double r = radius(slot);
+            float x = (float) (Flip3.WALL + (r + 0.005) / CELL);
+            float[] state = new float[CAP * Bubbles.STATE];
+            put(state, slot, x, surface(light, x, 20), 20, Bubbles.FLOATING);
+            light.placeBubbles(state);
+            for (int k = 0; k < 60; k++) {
+                run(light, STEP);
+            }
+            float[] now = light.bubbleState();
+            double from = (now[slot * Bubbles.STATE] - Flip3.WALL) * CELL;
+            System.out.printf("radius %.2f mm, let go 5 mm from the wall: its centre %.2f mm from it a second later%n",
+                    1000 * r, 1000 * from);
+            assertEquals(r, from, 0.0003, "climbed to the wall, and touches it");
+        }
+    }
+
+    @Test
+    void aBubbleBesideTheBoxClimbsToItsSideAndTouches() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = water(context, 0);
+             Caustics light = water.caustics(1, 128, 384, CAP)) {
+            run(light, 0);
+            float top = surface(light, 20, 20);
+            double half = 0.05;
+            Solid box = Solid.resting(20 * CELL, top * CELL, 20 * CELL, half, half, half);
+            int slot = longLived(0);
+            double r = radius(slot);
+            float x = (float) (20 + (half + r + 0.006) / CELL);
+            float[] state = new float[CAP * Bubbles.STATE];
+            put(state, slot, x, surface(light, x, 20.3), 20.3f, Bubbles.FLOATING);
+            light.placeBubbles(state);
+            for (int k = 0; k < 60; k++) {
+                light.run(0, 1, 0, 1, box, CELL, STEP);
+            }
+            float[] now = light.bubbleState();
+            double from = (now[slot * Bubbles.STATE] - 20) * CELL - half;
+            System.out.printf("radius %.2f mm, let go 6 mm from the box's side: its centre %.2f mm from it a second "
+                    + "later%n", 1000 * r, 1000 * from);
+            assertEquals(Bubbles.FLOATING, now[slot * Bubbles.STATE + 3], "still floating, not taken in");
+            assertEquals(r, from, 0.0003, "climbed to the box's side, and touches it");
+        }
+    }
+
+    /** The first slot from {@code from} that lasts longer than any of these tests watches. */
+    private static int longLived(int from) {
+        int slot = from;
+        while (TRAITS[slot * Bubbles.TRAIT + 2] < 25) {
+            slot++;
+        }
+        return slot;
+    }
+
     /** What a run of the light costs, with and without bubbles, and with many floating: printed, with -Dbubbles.bench. */
     @Test
     void whatTheBubblesCost() {

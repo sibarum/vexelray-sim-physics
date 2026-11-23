@@ -258,14 +258,15 @@ public final class Caustics implements AutoCloseable {
                     column("state", 0, F32, cap * Bubbles.STATE), column("heads", 1, I32, columns),
                     column("next", 2, I32, cap), column("traits", 3, F32, cap * Bubbles.TRAIT),
                     column("bubbleParams", 4, F32, Bubbles.PARAMS),
-                    column("contacts", 5, I32, cap * Bubbles.MOST_CONTACTS));
-            KernelHandle pull = register(Bubbles.interact(nx, nz, cap, true), pairColumns);
-            KernelHandle separate = register(Bubbles.interact(nx, nz, cap, false), pairColumns);
+                    column("contacts", 5, I32, cap * Bubbles.MOST_CONTACTS), column("params", 6, F32, PARAM_WORDS));
+            KernelHandle pull = register(Bubbles.interact(nx, nz, cap, true, 4, PARAM_WORDS - 1), pairColumns);
+            KernelHandle separate = register(Bubbles.interact(nx, nz, cap, false, 4, PARAM_WORDS - 1), pairColumns);
             KernelHandle contactThere = register(Bubbles.contact(nx, nz, cap, 5, 7), pairColumns);
             KernelHandle contactBack = register(Bubbles.contact(nx, nz, cap, 7, 5), pairColumns);
-            KernelHandle apply = register(Bubbles.apply(nx, nz, cap), List.of(
+            KernelHandle apply = register(Bubbles.apply(nx, nz, cap, 4, PARAM_WORDS - 1), List.of(
                     column("smooth", 0, F32, columns), column("state", 1, F32, cap * Bubbles.STATE),
-                    column("traits", 2, F32, cap * Bubbles.TRAIT), column("bubbleParams", 3, F32, Bubbles.PARAMS)));
+                    column("traits", 2, F32, cap * Bubbles.TRAIT), column("bubbleParams", 3, F32, Bubbles.PARAMS),
+                    column("params", 4, F32, PARAM_WORDS)));
             KernelHandle publish = register(Bubbles.publish(cap, words(nx, ny, nz, map)), List.of(
                     column("state", 0, F32, cap * Bubbles.STATE), column("traits", 1, F32, cap * Bubbles.TRAIT),
                     column("bubbleParams", 2, F32, Bubbles.PARAMS), column("shown", 3, F32, words())));
@@ -279,15 +280,15 @@ public final class Caustics implements AutoCloseable {
             for (int pass = 0; pass < Bubbles.SUBSTEPS; pass++) {
                 steps.dispatch(clearHeads, List.of(heads), columns)
                         .dispatch(insert, List.of(state, heads, next), cap)
-                        .dispatch(pull, List.of(state, heads, next, traits, bubbleParams, contacts), cap);
+                        .dispatch(pull, List.of(state, heads, next, traits, bubbleParams, contacts, params), cap);
                 for (int again = 0; again < Bubbles.CONTACTS; again++) {
                     steps.dispatch(again % 2 == 0 ? contactThere : contactBack,
-                            List.of(state, heads, next, traits, bubbleParams, contacts), cap);
+                            List.of(state, heads, next, traits, bubbleParams, contacts, params), cap);
                 }
-                steps.dispatch(apply, List.of(smooth, state, traits, bubbleParams), cap);
+                steps.dispatch(apply, List.of(smooth, state, traits, bubbleParams, params), cap);
                 for (int again = 0; again < Bubbles.SEPARATIONS; again++) {
-                    steps.dispatch(separate, List.of(state, heads, next, traits, bubbleParams, contacts), cap)
-                            .dispatch(apply, List.of(smooth, state, traits, bubbleParams), cap);
+                    steps.dispatch(separate, List.of(state, heads, next, traits, bubbleParams, contacts, params), cap)
+                            .dispatch(apply, List.of(smooth, state, traits, bubbleParams, params), cap);
                 }
             }
             steps.dispatch(publish, List.of(state, traits, bubbleParams, shown), cap);
@@ -1105,12 +1106,23 @@ public final class Caustics implements AutoCloseable {
             return inside;
         }
 
+        /** The point {@code p} in the box's own frame: its offset from the centre, turned into it. */
+        Expr[] local(Body b, String name, Expr px, Expr py, Expr pz) {
+            return rotate(b, name, sub(px, cx), sub(py, cy), sub(pz, cz));
+        }
+
+        /** A direction {@code v} in the box's frame back into the world's: turned by its quaternion. */
+        Expr[] toWorld(Body b, String name, Expr x, Expr y, Expr z) {
+            return turn(b, name, x, y, z, qx, qy, qz);
+        }
+
         /** {@code v} into the box's frame: turned by the conjugate of its quaternion. */
         private Expr[] rotate(Body b, String name, Expr x, Expr y, Expr z) {
-            // u = −q.xyz; v' = v + 2w(u × v) + 2u × (u × v)
-            Expr ux = neg(qx);
-            Expr uy = neg(qy);
-            Expr uz = neg(qz);
+            return turn(b, name, x, y, z, neg(qx), neg(qy), neg(qz));
+        }
+
+        /** {@code v} turned by the quaternion {@code (u, w)}: {@code v + 2w(u × v) + 2u × (u × v)}. */
+        private Expr[] turn(Body b, String name, Expr x, Expr y, Expr z, Expr ux, Expr uy, Expr uz) {
             LocalVar vx = b.let(name + "x", x);
             LocalVar vy = b.let(name + "y", y);
             LocalVar vz = b.let(name + "z", z);

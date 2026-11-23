@@ -92,6 +92,11 @@ import static dev.supirvast.vastir.build.Body.v;
  * worked in {@link #SUBSTEPS} rounds a step, among the bubbles a node's cell or one beside it holds: past a node, two
  * centimetres, eight capillary lengths, the pull is nothing.
  *
+ * <p>The water wets the pool's walls and the solid's sides ({@link #CONTACT_ANGLE}), so it rises up them, by
+ * {@link #RISE} where it meets them and falling away as {@code e^(−s/ℓc)}, and a floating bubble climbs that slope as it
+ * climbs another bubble's: {@code 2πσ·q·|∇h|}. So bubbles gather along the walls and against the box, held there by the
+ * walls and by the box's side as a contact.
+ *
  * <h2>Bursting</h2>
  *
  * A floating bubble's film drains until it breaks. When is a matter of chance, so each slot draws its lifetime once, an
@@ -186,6 +191,15 @@ public final class Bubbles {
      * so a pair that meets during the round is on the list.
      */
     static final double NEAR = 0.15;
+
+    /**
+     * The angle water meets the pool's lining and the solid's sides at: about glass's, 30°, wetted, so the water rises up
+     * them, and a bubble, being light, climbs to them as it climbs to another bubble.
+     */
+    static final double CONTACT_ANGLE = Math.toRadians(30);
+
+    /** How high the water rises where it meets a wall: {@code ℓc·√(2(1 − sin θ))}, one capillary length at 30°. */
+    static final double RISE = CAPILLARY * Math.sqrt(2 * (1 - Math.sin(CONTACT_ANGLE)));
 
     private Bubbles() {
     }
@@ -428,13 +442,14 @@ public final class Bubbles {
      * <p>Bindings: {@code state} (0), {@code heads} (1), {@code next} (2), {@code traits} (3), {@code bubbleParams} (4),
      * the round's {@code contacts} (5): written by the pull, read by the clean-up.
      */
-    static Function interact(int nx, int nz, int cap, boolean pulling) {
+    static Function interact(int nx, int nz, int cap, boolean pulling, int solidFrom, int hasSolid) {
         Buffer state = new Buffer("state", 0, F32);
         Buffer heads = new Buffer("heads", 1, I32);
         Buffer next = new Buffer("next", 2, I32);
         Buffer traits = new Buffer("traits", 3, F32);
         Buffer param = new Buffer("bubbleParams", 4, F32);
         Buffer list = new Buffer("contacts", 5, I32);
+        Buffer light = new Buffer("params", 6, F32);
         Body b = new Body();
         LocalVar s = b.let("s", new Expr.InvocationId());
         b.when(lt(v(s), i(cap)), t -> {
@@ -479,6 +494,31 @@ public final class Bubbles {
                         final int at = k;
                         u.when(not(lt(i(at), v(listed))), p -> p.store(list, add(v(listAt), i(at)), i(0)));
                     }
+                    // The edges: the water rises up the walls and the solid's sides where it wets them, and a bubble
+                    // climbs that meniscus as it climbs another bubble's. 2πσ·q·|∇h|, |∇h| = (h₀/ℓc)·e^(−s/ℓc).
+                    LocalVar climb = u.let("climb", mul(mul(f(2 * Math.PI * SIGMA * RISE / CAPILLARY), v(qi)),
+                            v(mobility)));
+                    Edge edge = (name, from, towardX, towardZ) -> {
+                        LocalVar gap = u.let(name + "gap", max(sub(from, v(ri)), f(0)));
+                        LocalVar step = u.let(name + "step", min(mul(mul(v(climb),
+                                Expr.MathCall.exp(div(neg(from), f(CAPILLARY)))), v(dt)), mul(f(0.5), v(gap))));
+                        u.set(moveX, add(v(moveX), mul(v(step), towardX)));
+                        u.set(moveZ, add(v(moveZ), mul(v(step), towardZ)));
+                    };
+                    edge.climb("wx0", mul(sub(v(x), f(Flip3.WALL)), v(metres)), f(-1), f(0));
+                    edge.climb("wx1", mul(sub(f(nx - 1 - Flip3.WALL), v(x)), v(metres)), f(1), f(0));
+                    edge.climb("wz0", mul(sub(v(z), f(Flip3.WALL)), v(metres)), f(0), f(-1));
+                    edge.climb("wz1", mul(sub(f(nz - 1 - Flip3.WALL), v(z)), v(metres)), f(0), f(1));
+                    u.when(gt(load(light, i(hasSolid)), f(0.5)), w -> {
+                        LocalVar y = w.let("y", load(state, add(v(base), i(1))));
+                        Side side = Side.of(w, "side", Caustics.Box.load(w, light, solidFrom), v(x), v(y), v(z));
+                        LocalVar s2 = w.let("sideS", mul(side.distance(), v(metres)));
+                        LocalVar gap = w.let("sideGap", max(sub(v(s2), v(ri)), f(0)));
+                        LocalVar step = w.let("sideStep", min(mul(mul(v(climb),
+                                Expr.MathCall.exp(div(neg(v(s2)), f(CAPILLARY)))), v(dt)), mul(f(0.5), v(gap))));
+                        w.set(moveX, add(v(moveX), mul(v(step), side.towardX())));
+                        w.set(moveZ, add(v(moveZ), mul(v(step), side.towardZ())));
+                    });
                     LocalVar held = u.let("held", hold(u, "pull", moveX, moveZ, mul(f(STRIDE), v(ri))));
                     u.set(moveX, mul(v(moveX), v(held)));
                     u.set(moveZ, mul(v(moveZ), v(held)));
@@ -587,6 +627,33 @@ public final class Bubbles {
         }
     }
 
+    /** A wall a bubble climbs toward: its name, how far its centre is from the wall, and the way to it. */
+    private interface Edge {
+        void climb(String name, Expr s, Expr towardX, Expr towardZ);
+    }
+
+    /**
+     * The solid's side nearest a point: how far, in nodes, from the point to the box's surface (zero inside it), and the
+     * way to it across the water, a unit along the surface: the nearest point's offset in the box's frame, turned back
+     * into the world's and laid flat.
+     */
+    record Side(Expr distance, Expr towardX, Expr towardZ) {
+
+        static Side of(Body b, String name, Caustics.Box box, Expr x, Expr y, Expr z) {
+            Expr[] r = box.local(b, name + "l", x, y, z);
+            Expr[] half = box.half();
+            Expr[] out = new Expr[3];
+            for (int a = 0; a < 3; a++) {
+                out[a] = v(b.let(name + "o" + a, sub(r[a], clamp(r[a], neg(half[a]), half[a]))));
+            }
+            LocalVar d = b.let(name + "d", sqrt(add(add(mul(out[0], out[0]), mul(out[1], out[1])), mul(out[2], out[2]))));
+            LocalVar inv = b.let(name + "inv", div(f(-1), max(v(d), f(1e-6))));
+            Expr[] w = box.toWorld(b, name + "w", mul(out[0], v(inv)), mul(out[1], v(inv)), mul(out[2], v(inv)));
+            LocalVar flat = b.let(name + "flat", max(sqrt(add(mul(w[0], w[0]), mul(w[2], w[2]))), f(1e-6)));
+            return new Side(v(d), v(b.let(name + "tx", div(w[0], v(flat)))), v(b.let(name + "tz", div(w[2], v(flat)))));
+        }
+    }
+
     /** What a bubble sees of another near it: the way to it, in metres, how far, its radius, and its slot. */
     private interface Pair {
         void meet(Body o, String name, Expr ddx, Expr ddz, Expr d, Expr rj, Expr other);
@@ -630,15 +697,17 @@ public final class Bubbles {
     }
 
     /**
-     * One invocation a slot: a floating bubble moved by what {@link #interact} worked out, inside the walls, on the
-     * surface where it now is. Bindings: {@code smooth} (0), {@code state} (1), {@code traits} (2), {@code bubbleParams}
-     * (3).
+     * One invocation a slot: a floating bubble moved by what {@link #interact} worked out, inside the walls, outside the
+     * solid, on the surface where it now is. A bubble pressed into the solid's side is put back against it, along the
+     * solid's outward normal there, as the walls hold one. Bindings: {@code smooth} (0), {@code state} (1),
+     * {@code traits} (2), {@code bubbleParams} (3), the light's {@code params} with the solid (4).
      */
-    static Function apply(int nx, int nz, int cap) {
+    static Function apply(int nx, int nz, int cap, int solidFrom, int hasSolid) {
         Buffer smooth = new Buffer("smooth", 0, F32);
         Buffer state = new Buffer("state", 1, F32);
         Buffer traits = new Buffer("traits", 2, F32);
         Buffer param = new Buffer("bubbleParams", 3, F32);
+        Buffer light = new Buffer("params", 4, F32);
         Body b = new Body();
         LocalVar s = b.let("s", new Expr.InvocationId());
         b.when(lt(v(s), i(cap)), t -> {
@@ -648,8 +717,18 @@ public final class Bubbles {
                 LocalVar x = u.let("x", add(load(state, v(base)), load(state, add(v(base), i(5)))));
                 LocalVar z = u.let("z", add(load(state, add(v(base), i(2))), load(state, add(v(base), i(6)))));
                 walls(u, x, z, radius, nx, nz);
+                LocalVar y = u.let("y", height(u, "h", smooth, v(x), v(z), nx, nz));
+                u.when(gt(load(light, i(hasSolid)), f(0.5)), w -> {
+                    Side side = Side.of(w, "side", Caustics.Box.load(w, light, solidFrom), v(x), v(y), v(z));
+                    // Pressed in, but its centre still outside: put back a radius out along the outward normal.
+                    w.when(and(lt(side.distance(), v(radius)), gt(side.distance(), f(1e-4))), p -> {
+                        LocalVar out = p.let("out", sub(v(radius), side.distance()));
+                        p.set(x, sub(v(x), mul(v(out), side.towardX())));
+                        p.set(z, sub(v(z), mul(v(out), side.towardZ())));
+                    });
+                });
                 u.store(state, v(base), v(x));
-                u.store(state, add(v(base), i(1)), height(u, "h", smooth, v(x), v(z), nx, nz));
+                u.store(state, add(v(base), i(1)), v(y));
                 u.store(state, add(v(base), i(2)), v(z));
             });
         });
