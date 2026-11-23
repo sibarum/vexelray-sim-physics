@@ -249,9 +249,18 @@ public final class Bubbles {
     private Bubbles() {
     }
 
-    /** The words the bubbles of {@code cap} slots take after the light: none for none. */
-    public static int words(int cap) {
-        return cap > 0 ? HEADER + SHOWN * cap : 0;
+    /**
+     * The words the bubbles of {@code cap} slots take after the light, over a grid of {@code columns} columns: the
+     * slots, then the surface's height a column, which the drawing bends a rising bubble's sight line through
+     * ({@link #heights}). None for none.
+     */
+    public static int words(int cap, int columns) {
+        return cap > 0 ? HEADER + SHOWN * cap + columns : 0;
+    }
+
+    /** Where in the bubbles' words the surface's heights begin, a column each, row by row of {@code nx}, in nodes. */
+    static int heights(int cap) {
+        return HEADER + SHOWN * cap;
     }
 
     /**
@@ -886,16 +895,20 @@ public final class Bubbles {
 
     /**
      * One invocation a slot: where it is shown, after {@code offset} words of {@code shown}: {@code x, y, z} and its
-     * radius in nodes, or a radius of zero for an empty slot; and the first, the number of slots. Bindings:
-     * {@code state} (0), {@code traits} (1), {@code bubbleParams} (2), {@code shown} (3).
+     * radius in nodes, or a radius of zero for an empty slot; and the first, the number of slots. After the slots, the
+     * surface's height a column, one invocation a column, from {@code smooth}. Dispatched over the larger of
+     * {@code cap} and {@code columns}. Bindings: {@code state} (0), {@code traits} (1), {@code bubbleParams} (2),
+     * {@code shown} (3), {@code smooth} (4).
      */
-    static Function publish(int cap, int offset) {
+    static Function publish(int cap, int offset, int columns) {
         Buffer state = new Buffer("state", 0, F32);
         Buffer traits = new Buffer("traits", 1, F32);
         Buffer param = new Buffer("bubbleParams", 2, F32);
         Buffer shown = new Buffer("shown", 3, F32);
+        Buffer smooth = new Buffer("smooth", 4, F32);
         Body b = new Body();
         LocalVar s = b.let("s", new Expr.InvocationId());
+        b.when(lt(v(s), i(columns)), t -> t.store(shown, add(i(offset + heights(cap)), v(s)), load(smooth, v(s))));
         b.when(lt(v(s), i(cap)), t -> {
             t.when(eq(v(s), i(0)), u -> u.store(shown, i(offset), f(cap)));
             LocalVar base = t.let("base", mul(v(s), i(STATE)));

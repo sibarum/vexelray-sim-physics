@@ -34,10 +34,12 @@ import static dev.supirvast.vastir.build.Body.F32;
 import static dev.supirvast.vastir.build.Body.abs;
 import static dev.supirvast.vastir.build.Body.add;
 import static dev.supirvast.vastir.build.Body.and;
+import static dev.supirvast.vastir.build.Body.clamp;
 import static dev.supirvast.vastir.build.Body.component;
 import static dev.supirvast.vastir.build.Body.div;
 import static dev.supirvast.vastir.build.Body.eq;
 import static dev.supirvast.vastir.build.Body.f;
+import static dev.supirvast.vastir.build.Body.floor;
 import static dev.supirvast.vastir.build.Body.gt;
 import static dev.supirvast.vastir.build.Body.i;
 import static dev.supirvast.vastir.build.Body.input;
@@ -45,6 +47,7 @@ import static dev.supirvast.vastir.build.Body.load;
 import static dev.supirvast.vastir.build.Body.lt;
 import static dev.supirvast.vastir.build.Body.max;
 import static dev.supirvast.vastir.build.Body.min;
+import static dev.supirvast.vastir.build.Body.mix;
 import static dev.supirvast.vastir.build.Body.mod;
 import static dev.supirvast.vastir.build.Body.mul;
 import static dev.supirvast.vastir.build.Body.neg;
@@ -239,8 +242,9 @@ public final class BubbleTechnique implements RenderTechnique {
     /**
      * The vertex stage for the bubbles on and above the surface, or, {@code under}, those rising through the water: the
      * feed marks a rising bubble by a negative radius, and each pass folds the other's away. An underwater bubble is
-     * drawn without the view's depth, which holds the water's surface in front of it; so it is hidden here, whole, if
-     * the solid lies between it and the eye, the solid's pose read from the light's parameters in the same slot.
+     * drawn where the water's face shows it, bent by it ({@link #bent}), and without the view's depth, which holds that
+     * face in front of it; so it is hidden here, whole, if the solid lies on its sight line, in the water or out of it,
+     * the solid's pose read from the light's parameters in the same slot.
      */
     byte[] vertexSpirv(boolean under) {
         PushConstants camera = block();
@@ -261,25 +265,27 @@ public final class BubbleTechnique implements RenderTechnique {
         LocalVar radius = b.let("radius", mul(abs(v(shown)), f(cell)));
         // This pass's bubbles only: rising ones (a negative radius) under, the rest above.
         LocalVar theirs = b.let("theirs", under ? lt(v(shown), f(0)) : gt(v(shown), f(0)));
-        if (under) {
-            int params = Caustics.paramsOffset(grid.nx(), grid.ny(), grid.nz(), grid.light());
-            int[] n = {grid.nx(), grid.ny(), grid.nz()};
-            Expr[] centre = new Expr[3];
-            Expr[] toEye = new Expr[3];
-            for (int k = 0; k < 3; k++) {
-                centre[k] = v(b.let("node" + k, load(feed, add(v(base), i(k)))));
-                Expr eye = add(div(pushed(camera, k), f(cell)), f((n[k] - 1) / 2.0));
-                toEye[k] = v(b.let("toEye" + k, sub(eye, centre[k])));
-            }
-            Caustics.Box box = Caustics.Box.load(b, feed, params + 4);
-            Expr hidden = and(gt(load(feed, i(params + Caustics.PARAM_WORDS - 1)), f(0.5)),
-                    box.hits(b, "eye", centre[0], centre[1], centre[2], toEye[0], toEye[1], toEye[2], f(1)));
-            b.when(hidden, t -> t.set(theirs, lt(f(1), f(0))));
-        }
         Expr[] world = new Expr[3];
         int[] nodes = {grid.nx(), grid.ny(), grid.nz()};
-        for (int k = 0; k < 3; k++) {
-            world[k] = mul(sub(load(feed, add(v(base), i(k))), f((nodes[k] - 1) / 2.0)), f(cell));
+        if (under) {
+            Expr[] seen = bent(b, camera, feed, v(base), offset);
+            int params = Caustics.paramsOffset(grid.nx(), grid.ny(), grid.nz(), grid.light());
+            Caustics.Box box = Caustics.Box.load(b, feed, params + 4);
+            Expr[] p = {seen[3], seen[4], seen[5]};
+            Expr[] s = {seen[6], seen[7], seen[8]};
+            Expr[] e = {seen[9], seen[10], seen[11]};
+            // Hidden if the solid is on either leg of the sight line: from the bubble up to the surface, and on to the eye.
+            Expr inWater = box.hits(b, "wet", p[0], p[1], p[2], sub(s[0], p[0]), sub(s[1], p[1]), sub(s[2], p[2]), f(1));
+            Expr inAir = box.hits(b, "dry", s[0], s[1], s[2], sub(e[0], s[0]), sub(e[1], s[1]), sub(e[2], s[2]), f(1));
+            Expr hidden = and(gt(load(feed, i(params + Caustics.PARAM_WORDS - 1)), f(0.5)), or(inWater, inAir));
+            b.when(hidden, t -> t.set(theirs, lt(f(1), f(0))));
+            for (int k = 0; k < 3; k++) {
+                world[k] = mul(sub(seen[k], f((nodes[k] - 1) / 2.0)), f(cell));
+            }
+        } else {
+            for (int k = 0; k < 3; k++) {
+                world[k] = mul(sub(load(feed, add(v(base), i(k))), f((nodes[k] - 1) / 2.0)), f(cell));
+            }
         }
         LocalVar rx = b.let("rx", sub(world[0], pushed(camera, 0)));
         LocalVar ry = b.let("ry", sub(world[1], pushed(camera, 1)));
@@ -309,6 +315,164 @@ public final class BubbleTechnique implements RenderTechnique {
         Function main = new Function("main", new Type.FunctionType(Type.VOID, List.of()), b.finish());
         return new CoreToSpirv().lower(new CoreModule().addEntryPoint(EntryPoint.of(main, ShaderStage.VERTEX)))
                 .toByteArray();
+    }
+
+    /** Water's index, for the sight line into it: the march's ({@link WaterShading}). */
+    private static final double WATER = 1.33;
+
+    /** Rounds of finding where a bubble's sight line crosses the water's face, and the share of the miss each corrects. */
+    private static final int AIMS = 6;
+    private static final double AIM = 0.6;
+
+    /**
+     * Where a bubble under the water is seen, as the march sees the solid under it: through the face of the water the
+     * eye looks in by, bent there by Snell's law. The face is the one the straight line from the eye to the bubble
+     * enters the water's box by: the surface, its height a column from the feed, waves and all, or the flat floor or a
+     * side, met from below or beside the pool. The point {@code S} on it whose bent ray passes the bubble is found in
+     * {@link #AIMS} rounds, each moving {@code S} along the face against where the ray missed. The bubble is then put
+     * along the eye's ray to {@code S}, as far as the path in air and the path in water shortened by the index, as a
+     * flat face shows a thing under it nearer than it is. An eye in the water sees it where it is.
+     *
+     * @return in nodes: where it is seen (0–2), where it is (3–5), {@code S} (6–8), and the eye (9–11)
+     */
+    private Expr[] bent(Body b, PushConstants camera, Buffer feed, Expr base, int offset) {
+        int[] n = {grid.nx(), grid.ny(), grid.nz()};
+        int heights = offset + Bubbles.heights(grid.bubbles());
+        double lo = Caustics.LINING;
+        Expr[] p = new Expr[3];
+        Expr[] e = new Expr[3];
+        for (int k = 0; k < 3; k++) {
+            p[k] = v(b.let("node" + k, load(feed, add(base, i(k)))));
+            e[k] = v(b.let("eyeNode" + k, add(div(pushed(camera, k), f(cell)), f((n[k] - 1) / 2.0))));
+        }
+        Expr[] level = surface(b, "level", feed, heights, p[0], p[2]);
+        Expr[] low = {f(lo), f(lo), f(lo)};
+        Expr[] high = {f(n[0] - 1 - lo), level[0], f(n[2] - 1 - lo)};
+        // Where the straight line enters the water's box along each axis, and which axis enters last: that face.
+        LocalVar[] enter = new LocalVar[3];
+        for (int k = 0; k < 3; k++) {
+            LocalVar t = b.let("enter" + k, f(-1));
+            Expr span = add(sub(p[k], e[k]), f(1e-6));
+            final int axis = k;
+            b.when(lt(e[k], low[k]), u -> u.set(t, div(sub(low[axis], e[axis]), span)));
+            b.when(gt(e[k], high[k]), u -> u.set(t, div(sub(high[axis], e[axis]), span)));
+            enter[k] = t;
+        }
+        LocalVar at = b.let("enterAt", max(v(enter[0]), max(v(enter[1]), v(enter[2]))));
+        LocalVar wet = b.let("eyeWet", not(gt(v(at), f(0))));
+        LocalVar top = b.let("onTop", and(eq(v(at), v(enter[1])), gt(e[1], high[1])));
+        // The flat face's outward normal: toward the eye along the axis entered by.
+        LocalVar[] normal = new LocalVar[3];
+        for (int k = 0; k < 3; k++) {
+            LocalVar side = b.let("face" + k, f(0));
+            final int axis = k;
+            b.when(eq(v(at), v(enter[k])), u -> u.set(side, Expr.MathCall.sign(sub(e[axis], p[axis]))));
+            normal[k] = side;
+        }
+        LocalVar along = b.let("along", clamp(v(at), f(0), f(1)));
+        LocalVar[] s = new LocalVar[3];
+        for (int k = 0; k < 3; k++) {
+            s[k] = b.let("cross" + k, add(e[k], mul(sub(p[k], e[k]), v(along))));
+        }
+        double eta = 1 / WATER;
+        for (int round = 0; round <= AIMS; round++) {
+            String r = "aim" + round;
+            // On the surface, the face is where the waves have it, and leans as they do.
+            Expr[] there = surface(b, r + "h", feed, heights, v(s[0]), v(s[2]));
+            LocalVar size = b.let(r + "nl", length(there[1], f(1), there[2]));
+            b.when(v(top), u -> {
+                u.set(s[1], there[0]);
+                u.set(normal[0], div(neg(there[1]), v(size)));
+                u.set(normal[1], div(f(1), v(size)));
+                u.set(normal[2], div(neg(there[2]), v(size)));
+            });
+            if (round == AIMS) {
+                break;
+            }
+            Expr[] d = unit(b, r + "d", sub(v(s[0]), e[0]), sub(v(s[1]), e[1]), sub(v(s[2]), e[2]));
+            LocalVar cosi = b.let(r + "cos", neg(dot(normal, d)));
+            LocalVar root = b.let(r + "root", sqrt(max(sub(f(1), mul(f(eta * eta), sub(f(1), mul(v(cosi), v(cosi))))),
+                    f(0))));
+            LocalVar bend = b.let(r + "bend", sub(mul(f(eta), v(cosi)), v(root)));
+            Expr[] ray = new Expr[3];
+            for (int k = 0; k < 3; k++) {
+                ray[k] = v(b.let(r + "ray" + k, add(mul(f(eta), d[k]), mul(v(bend), v(normal[k])))));
+            }
+            // Where the bent ray passes nearest the bubble, how far it misses, and that miss along the face.
+            LocalVar reach = b.let(r + "reach", add(add(mul(sub(p[0], v(s[0])), ray[0]),
+                    mul(sub(p[1], v(s[1])), ray[1])), mul(sub(p[2], v(s[2])), ray[2])));
+            Expr[] miss = new Expr[3];
+            for (int k = 0; k < 3; k++) {
+                miss[k] = v(b.let(r + "miss" + k, sub(add(v(s[k]), mul(ray[k], v(reach))), p[k])));
+            }
+            LocalVar off = b.let(r + "off", dot(normal, miss));
+            for (int k = 0; k < 3; k++) {
+                b.set(s[k], sub(v(s[k]), mul(f(AIM), sub(miss[k], mul(v(normal[k]), v(off))))));
+            }
+        }
+        Expr[] d = unit(b, "seenD", sub(v(s[0]), e[0]), sub(v(s[1]), e[1]), sub(v(s[2]), e[2]));
+        LocalVar inAir = b.let("inAir", length(sub(v(s[0]), e[0]), sub(v(s[1]), e[1]), sub(v(s[2]), e[2])));
+        LocalVar inWater = b.let("inWater", length(sub(p[0], v(s[0])), sub(p[1], v(s[1])), sub(p[2], v(s[2]))));
+        LocalVar far = b.let("seenAt", add(v(inAir), div(v(inWater), f(WATER))));
+        Expr[] out = new Expr[12];
+        LocalVar[] seen = new LocalVar[3];
+        for (int k = 0; k < 3; k++) {
+            seen[k] = b.let("seen" + k, add(e[k], mul(d[k], v(far))));
+        }
+        // An eye in the water: no face between, seen where it is, and the line to it straight.
+        b.when(v(wet), u -> {
+            for (int k = 0; k < 3; k++) {
+                u.set(seen[k], p[k]);
+                u.set(s[k], e[k]);
+            }
+        });
+        for (int k = 0; k < 3; k++) {
+            out[k] = v(seen[k]);
+            out[3 + k] = p[k];
+            out[6 + k] = v(s[k]);
+            out[9 + k] = e[k];
+        }
+        return out;
+    }
+
+    /**
+     * The surface's height at {@code (x, z)}, bilinear over the columns the feed holds from {@code from}, in nodes, and
+     * its slope along {@code x} and {@code z}: the same four columns' differences.
+     */
+    private Expr[] surface(Body b, String name, Buffer feed, int from, Expr x, Expr z) {
+        int nx = grid.nx();
+        int nz = grid.nz();
+        LocalVar cx = b.let(name + "cx", clamp(x, f(0), f(nx - 1.001)));
+        LocalVar cz = b.let(name + "cz", clamp(z, f(0), f(nz - 1.001)));
+        LocalVar x0 = b.let(name + "x0", floor(v(cx)));
+        LocalVar z0 = b.let(name + "z0", floor(v(cz)));
+        LocalVar tx = b.let(name + "tx", sub(v(cx), v(x0)));
+        LocalVar tz = b.let(name + "tz", sub(v(cz), v(z0)));
+        Expr[][] h = new Expr[2][2];
+        for (int a = 0; a < 2; a++) {
+            for (int c = 0; c < 2; c++) {
+                h[a][c] = v(b.let(name + a + c, load(feed, add(i(from),
+                        toInt(add(mul(add(v(z0), f(c)), f(nx)), add(v(x0), f(a))))))));
+            }
+        }
+        return new Expr[] {
+                v(b.let(name, mix(mix(h[0][0], h[1][0], v(tx)), mix(h[0][1], h[1][1], v(tx)), v(tz)))),
+                v(b.let(name + "gx", mix(sub(h[1][0], h[0][0]), sub(h[1][1], h[0][1]), v(tz)))),
+                v(b.let(name + "gz", mix(sub(h[0][1], h[0][0]), sub(h[1][1], h[1][0]), v(tx))))};
+    }
+
+    private static Expr dot(LocalVar[] a, Expr[] c) {
+        return add(add(mul(v(a[0]), c[0]), mul(v(a[1]), c[1])), mul(v(a[2]), c[2]));
+    }
+
+    private static Expr length(Expr x, Expr y, Expr z) {
+        return sqrt(add(add(mul(x, x), mul(y, y)), mul(z, z)));
+    }
+
+    private static Expr[] unit(Body b, String name, Expr x, Expr y, Expr z) {
+        LocalVar[] c = {b.let(name + "x", x), b.let(name + "y", y), b.let(name + "z", z)};
+        LocalVar size = b.let(name + "len", max(length(v(c[0]), v(c[1]), v(c[2])), f(1e-9)));
+        return new Expr[] {div(v(c[0]), v(size)), div(v(c[1]), v(size)), div(v(c[2]), v(size))};
     }
 
     /**

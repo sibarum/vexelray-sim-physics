@@ -277,9 +277,10 @@ public final class Caustics implements AutoCloseable {
                     column("smooth", 0, F32, columns), column("state", 1, F32, cap * Bubbles.STATE),
                     column("traits", 2, F32, cap * Bubbles.TRAIT), column("bubbleParams", 3, F32, Bubbles.PARAMS),
                     column("params", 4, F32, PARAM_WORDS)));
-            KernelHandle publish = register(Bubbles.publish(cap, words(nx, ny, nz, map)), List.of(
+            KernelHandle publish = register(Bubbles.publish(cap, words(nx, ny, nz, map), columns), List.of(
                     column("state", 0, F32, cap * Bubbles.STATE), column("traits", 1, F32, cap * Bubbles.TRAIT),
-                    column("bubbleParams", 2, F32, Bubbles.PARAMS), column("shown", 3, F32, words())));
+                    column("bubbleParams", 2, F32, Bubbles.PARAMS), column("shown", 3, F32, words()),
+                    column("smooth", 4, F32, columns)));
             List<ResidentBuffer> spawnBuffers = new ArrayList<>(List.of(smooth, state, traits, counter, bubbleParams));
             spawnBuffers.addAll(bubbles.particleBuffers());
             List<ResidentBuffer> moveBuffers = new ArrayList<>(List.of(smooth, state, traits, bubbleParams));
@@ -313,7 +314,7 @@ public final class Caustics implements AutoCloseable {
                     column("state", 0, F32, cap * Bubbles.STATE), column("choice", 1, I32, cap)));
             steps.dispatch(choose, List.of(state, contacts, choice, bubbleParams), cap)
                     .dispatch(merge, List.of(state, choice), cap);
-            steps.dispatch(publish, List.of(state, traits, bubbleParams, shown), cap);
+            steps.dispatch(publish, List.of(state, traits, bubbleParams, shown, smooth), Math.max(cap, columns));
             KernelHandle empty = register(Bubbles.empty(cap * Bubbles.STATE),
                     List.of(column("state", 0, F32, cap * Bubbles.STATE)));
             KernelHandle clearCounter = register(clearKernel(), List.of(column("count", 0, I32, 1)));
@@ -365,7 +366,7 @@ public final class Caustics implements AutoCloseable {
 
     /** The words this keeps a step in. */
     public int words() {
-        return words(nx, ny, nz, map) + (bubbles != null ? Bubbles.words(bubbles.cap()) : 0);
+        return words(nx, ny, nz, map) + (bubbles != null ? Bubbles.words(bubbles.cap(), nx * nz) : 0);
     }
 
     /** Texels along a side of the floor's map. */

@@ -53,10 +53,13 @@ cannot be fixed from here at all.
         - *Air under the box is held against it one bubble at a time* (2026-11-23): a rising bubble the box takes in is put
           back out along its nearest face, so under a tilted underside it slides up and out at the high edge. Bubbles
           under it do not push each other there or merge into a pocket of trapped air, and the box does not feel them.
-        - *Bubbles under the water are drawn as if the water were not there* (`BubbleTechnique`'s second pass): straight,
-          not bent by the surface, tinted by one colour whatever the depth (`UNDER_TINT`), and hidden whole when the box
-          is between one and the eye, tested at its centre. The water's march writes its surface's depth, so they cannot
-          be depth-tested; the march tracing them through its refracted rays would be the true picture.
+        - *Bubbles under the water are bent at one point each* (`BubbleTechnique.bent`): the sight line to a bubble's
+          centre is bent where it crosses the water's face, the surface (its heights, waves and all) or the flat floor or
+          side seen from below or beside, and the whole disc is drawn there at its own size. The march bends every pixel,
+          so a bubble seen across a wave's crest is not split or stretched as the box is, the faces are flat where the
+          march's are rounded at the pool's edges, and the tint is one colour whatever the depth (`UNDER_TINT`). It is
+          hidden whole when the box is on either leg of its sight line, tested at its centre. The march tracing the
+          bubbles through its own refracted rays would be the true picture.
         - *Some bubbles burst as they reach the surface* (`Bubbles.ARRIVE`, half at the median radius, more for larger),
           a guess at the film's thinness as it first breaks through; the rest float.
         - *The walls and the box are wetted alike*, at glass's 30° (`Bubbles.CONTACT_ANGLE`), so bubbles climb to both. A
