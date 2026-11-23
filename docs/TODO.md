@@ -47,7 +47,7 @@
           particle has nothing bringing its `J` back. A `J` let go toward rest where it is stretched might keep both.
         - *The grid is coarse*: at 40 nodes a cell is 2.56 cm. At 64 the ripples sharpen and the cube plunges 6 cm
           deeper, but a world step is 105 ms, 16% of real time.
-        Bubbles are drawn since 2026-11-23 (they replaced the spray's drops, which read as suds): air the water traps
+        Bubbles and spray are drawn since 2026-11-23. The spray is the particles thrown clear, as drops (`Drops`); the bubbles are air the water traps
         where it strikes itself, rising, floating and gathering into clumps (`Bubbles`, `BubbleTechnique`; what they
         still lack is in vexelray-sim-fluid's TODO). At their real sizes, 1 to 12 mm, they show from up close; from the
         demo's first view they are specks.

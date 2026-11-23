@@ -504,6 +504,59 @@ class BubblesTest {
             assertTrue(bubbles.vertexSpirv(under).length > 0, "vertex stage, under " + under);
             assertTrue(bubbles.fragmentSpirv(under).length > 0, "fragment stage, under " + under);
         }
+        assertTrue(bubbles.dropVertexSpirv().length > 0, "the drops' vertex stage");
+        assertTrue(bubbles.dropFragmentSpirv().length > 0, "the drops' fragment stage");
+        assertTrue(bubbles.dropVertexSpirv().length > 0, "the drops' vertex stage");
+        assertTrue(bubbles.dropFragmentSpirv().length > 0, "the drops' fragment stage");
+    }
+
+    @Test
+    void stillWaterThrowsNoSpray() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = water(context, 0);
+             Caustics light = water.caustics(1, 128, 384, CAP)) {
+            for (int k = 0; k < 10; k++) {
+                run(light, STEP);
+            }
+            assertEquals(0, drops(light.shownDrops()), "drops listed over still water");
+        }
+    }
+
+    @Test
+    void aClutchThrownClearOfTheWaterIsListedAsDrops() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = water(context, 0, 9);
+             Caustics light = water.caustics(1, 128, 384, CAP)) {
+            run(light, STEP);
+            float[] shown = light.shownDrops();
+            int listed = drops(shown);
+            float top = 0;
+            for (float h : light.surface()) {
+                top = Math.max(top, h);
+            }
+            double radius = Drops.radius(1.0 / PPC, 1);
+            System.out.printf("nine particles thrown up over the water: %d drops, each of radius %.2f nodes, %.1f mm; "
+                    + "the surface at most %.1f nodes high%n", listed, shown[Drops.RADIUS], 1000 * radius * CELL, top);
+            assertEquals(9, listed, "each of the clutch a drop, and nothing of the pool");
+            for (int s = 0; s < listed; s++) {
+                assertTrue(shown[s * Drops.SHOWN + 1] > top + 4, "listed well above the surface");
+                assertEquals(radius, shown[s * Drops.SHOWN + Drops.RADIUS], 1e-4, "its own volume as a ball");
+                assertTrue(shown[s * Drops.SHOWN + 5] > 0, "moving up, as thrown");
+            }
+        }
+    }
+
+    /** How many drops a readback lists: the slots with a radius. */
+    private static int drops(float[] shown) {
+        int listed = 0;
+        for (int s = 0; s < Drops.CAP; s++) {
+            if (shown[s * Drops.SHOWN + Drops.RADIUS] > 0) {
+                listed++;
+            }
+        }
+        return listed;
     }
 
     // --- the pool -----------------------------------------------------------------------------------------------
@@ -644,8 +697,13 @@ class BubblesTest {
      * a second, as water falling onto it would.
      */
     private static ParticleSimulation3 water(GpuContext context, double striking) {
+        return water(context, striking, 0);
+    }
+
+    /** As above, and {@code flung} particles in a clutch well over the middle of the surface, thrown up. */
+    private static ParticleSimulation3 water(GpuContext context, double striking, int flung) {
         int inside = N - 3;
-        int count = inside * DEPTH * inside * PPC;
+        int count = inside * DEPTH * inside * PPC + flung;
         float[][] at = new float[3][count];
         float[][] moving = new float[3][count];
         Random random = new Random(1);
@@ -663,6 +721,12 @@ class BubblesTest {
                     }
                 }
             }
+        }
+        for (int f = 0; f < flung; f++, p++) {
+            at[0][p] = N / 2f + (f % 3) * 0.6f;
+            at[1][p] = Flip3.WALL + DEPTH + 8 + (f / 9) * 0.6f;
+            at[2][p] = N / 2f + ((f / 3) % 3) * 0.6f;
+            moving[1][p] = (float) (1 / CELL);
         }
         ParticleSimulation3 water = new ParticleSimulation3(
                 ParticleSimulation3.prepareWithSolid(context, N, N, N, count));

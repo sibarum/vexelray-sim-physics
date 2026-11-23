@@ -103,7 +103,8 @@ public final class SurfaceTechnique implements RenderTechnique {
 
         /** The words a step of this grid takes. */
         public int words() {
-            return light > 0 ? Caustics.words(nx, ny, nz, light) + Bubbles.words(bubbles, nx * nz) : nx * ny * nz;
+            return light > 0 ? Caustics.words(nx, ny, nz, light) + Bubbles.words(bubbles, nx * nz)
+                    + (bubbles > 0 ? Drops.words() : 0) : nx * ny * nz;
         }
     }
 

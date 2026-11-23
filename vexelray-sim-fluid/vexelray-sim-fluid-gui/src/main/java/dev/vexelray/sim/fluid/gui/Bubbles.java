@@ -1046,7 +1046,7 @@ public final class Bubbles {
     }
 
     /** A node field at {@code (x, y, z)}, trilinear, the point held inside the grid. */
-    private static Expr trilinear(Body b, String name, Buffer grid, Expr x, Expr y, Expr z, int nx, int ny, int nz) {
+    static Expr trilinear(Body b, String name, Buffer grid, Expr x, Expr y, Expr z, int nx, int ny, int nz) {
         LocalVar cx = b.let(name + "cx", clamp(x, f(0), f(nx - 1.001)));
         LocalVar cy = b.let(name + "cy", clamp(y, f(0), f(ny - 1.001)));
         LocalVar cz = b.let(name + "cz", clamp(z, f(0), f(nz - 1.001)));

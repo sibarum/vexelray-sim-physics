@@ -87,8 +87,8 @@ record WaterShading(Function mass, Function light, Function wallLight, Function 
 
     private static final double[] SUN_COLOUR = {3.2, 3.0, 2.7};
 
-    private static final double[] ZENITH = {0.16, 0.27, 0.48};
-    private static final double[] HORIZON = {0.62, 0.70, 0.78};
+    static final double[] ZENITH = {0.16, 0.27, 0.48};
+    static final double[] HORIZON = {0.62, 0.70, 0.78};
     private static final double[] GROUND = {0.035, 0.04, 0.05};
 
     /** The tiles, and the grout between them, in linear light; and tiles along each side of the floor. */

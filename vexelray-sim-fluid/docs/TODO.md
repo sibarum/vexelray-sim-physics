@@ -74,8 +74,12 @@ cannot be fixed from here at all.
         - *The water does not feel them*, and they are not in the light, its reflections, or the floor's caustics.
         - *Only the coupled demo draws them.* The fluid demo's 3D run (`BoxRun`) would need `caustics(..., Bubbles.CAP)`,
           the bubbles in its `Grid`, and a `BubbleTechnique` in its view.
-        - *Water thrown clear is no longer drawn*: the spray's drops are gone, and a sheet too thin for the grid shows
-          nothing again. Spray proper (airborne drops, ballistic) is the third kind of the same model, not built.
+        - *Spray is drawn as the particles themselves* (`Drops`, 2026-11-23): each particle where the march's smoothed
+          mass is under a quarter of rest, a ball of its own volume (about 8 mm at 40 nodes), streaked over 1/120 s of
+          its motion. Nothing about them is simulated apart from the fluid, so a drop is as coarse as a particle: there
+          is no breakup into finer drops, no mist, and no drag from the air. A thin film, such as water left on the box's
+          top, shows as a layer of beads, one a particle. Past `Drops.CAP` in a step the rest are not drawn. They are
+          not in the light or the reflections, and a drop over the water is not seen in the water's mirror.
       - **The columns at the walls and under a solid are filled, not found.** Their crossing is the grid's (less mass
         beside a wall, so a groove a node and a half deep) or the solid's underside, either of which focused light into
         stripes; `Caustics` fills them from the water further in (`fillKernel`, about half the grid's width of passes).
