@@ -65,13 +65,11 @@ class BubblesTest {
              ParticleSimulation3 water = water(context, 0);
              Caustics light = water.caustics(1, 128, 384, CAP)) {
             run(light, 0);
+            light.bubblePhysics(false, false);                  // none bursting or merging while it is watched
             float top = surface(light, 20, 20);
             float start = top - 8;
             float[] state = new float[CAP * Bubbles.STATE];
             int slot = 0;
-            while (TRAITS[slot * Bubbles.TRAIT + 2] < 4) {
-                slot++;                                         // one that will not burst while it is watched
-            }
             put(state, slot, 20, start, 20, Bubbles.RISING);
             light.placeBubbles(state);
             double seconds = 0.2;
@@ -102,6 +100,7 @@ class BubblesTest {
              ParticleSimulation3 water = water(context, 0);
              Caustics light = water.caustics(1, 128, 384, CAP)) {
             run(light, 0);
+            light.bubblePhysics(false, false);                  // none bursting or merging while it is watched
             double touching = radius(0) + radius(1);
             double apart = touching + 0.006;
             float[] state = new float[CAP * Bubbles.STATE];
@@ -126,6 +125,7 @@ class BubblesTest {
              ParticleSimulation3 water = water(context, 0);
              Caustics light = water.caustics(1, 128, 384, CAP)) {
             run(light, 0);
+            light.bubblePhysics(false, false);                  // none bursting or merging while it is watched
             // Twenty seconds, and bubbles that last them, as many do: sorting is slow, a clump rearranging as its
             // large bubbles, pulled hardest, shove small ones aside on their way in. It goes only so far in twenty
             // seconds, and one strewing sorts anywhere from 0.85 to 1.05, depending on what met what, so three are
@@ -133,9 +133,7 @@ class BubblesTest {
             double seconds = 20;
             int[] slots = new int[120];
             for (int s = 0, k = 0; k < slots.length; s++) {
-                if (TRAITS[s * Bubbles.TRAIT + 2] > seconds + 1) {
-                    slots[k++] = s;
-                }
+                slots[k++] = s;
             }
             double sorted = 0;
             long[] seeds = {7, 11, 13};
@@ -186,29 +184,77 @@ class BubblesTest {
     }
 
     @Test
-    void aFloatingBubbleBurstsAtItsLifetime() {
+    void floatingBubblesBurstAtARateThatGoesAsTheirArea() {
         assumeTrue(GpuContext.isAvailable(), "no GPU here");
         try (GpuContext context = GpuContext.open();
              ParticleSimulation3 water = water(context, 0);
              Caustics light = water.caustics(1, 128, 384, CAP)) {
             run(light, 0);
-            int slot = 0;
-            while (TRAITS[slot * Bubbles.TRAIT + 2] > 1.5 || TRAITS[slot * Bubbles.TRAIT + 2] < 0.3) {
-                slot++;
-            }
-            double life = TRAITS[slot * Bubbles.TRAIT + 2];
+            light.bubblePhysics(true, false);
+            // Strewn a node apart, so they burst alone; each the radius its slot has.
             float[] state = new float[CAP * Bubbles.STATE];
-            put(state, slot, 20, surface(light, 20, 20), 20, Bubbles.FLOATING);
+            int count = 0;
+            for (float x = 3; x < N - 3; x += 1) {
+                for (float z = 3; z < N - 3; z += 1) {
+                    put(state, count++, x, surface(light, x, z), z, Bubbles.FLOATING);
+                }
+            }
             light.placeBubbles(state);
-            int before = (int) Math.floor((life - 0.1) / STEP);
-            for (int k = 0; k < before; k++) {
+            double seconds = 3;
+            for (int k = 0; k < Math.round(seconds / STEP); k++) {
                 run(light, STEP);
             }
-            assertEquals(1, alive(light.bubbleState()), "still there a tenth of a second before " + life + " s");
-            for (int k = 0; k < 12; k++) {
+            float[] now = light.bubbleState();
+            // What an exponential lifetime of mean LIFE·(MEDIAN/R)² leaves, bubble by bubble; and the large against the
+            // small, which a rate going as the area kills sooner.
+            double expected = 0;
+            double largeLeft = 0;
+            double largeExpected = 0;
+            for (int s = 0; s < count; s++) {
+                double survive = Math.exp(-seconds / Bubbles.lifetime(radius(s)));
+                expected += survive;
+                if (radius(s) > 1.6 * Bubbles.MEDIAN) {
+                    largeExpected += survive;
+                    largeLeft += now[s * Bubbles.STATE + 3] > 0.5 ? 1 : 0;
+                }
+            }
+            int left = alive(now);
+            System.out.printf("%d floating, %.0f s: %d left, %.0f expected; of those over 1.6 times the median, %.0f left, "
+                    + "%.0f expected%n", count, seconds, left, expected, largeLeft, largeExpected);
+            assertEquals(expected, left, 0.08 * count, "as many burst as the rate says");
+            assertEquals(largeExpected, largeLeft, 0.12 * largeExpected + 3, "and the large sooner, as the rate says");
+        }
+    }
+
+    @Test
+    void twoTouchingBubblesMergeIntoOneWithTheAirOfBoth() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = water(context, 0);
+             Caustics light = water.caustics(1, 128, 384, CAP)) {
+            run(light, 0);
+            light.bubblePhysics(false, true);
+            double r0 = radius(0);
+            double r1 = radius(1);
+            float top = surface(light, 20, 20);
+            float[] state = new float[CAP * Bubbles.STATE];
+            put(state, 0, 20, top, 20, Bubbles.FLOATING);
+            put(state, 1, (float) (20 + (r0 + r1) / CELL), top, 20, Bubbles.FLOATING);
+            light.placeBubbles(state);
+            // A pair merges at a rate of one in MERGE_TIME seconds: after five of those, all but e^−5 of pairs have.
+            for (int k = 0; k < Math.round(5 * Bubbles.MERGE_TIME / STEP); k++) {
                 run(light, STEP);
             }
-            assertEquals(0, alive(light.bubbleState()), "burst a tenth of a second after");
+            float[] now = light.bubbleState();
+            int left = alive(now);
+            int kept = now[3] > 0.5 ? 0 : 1;
+            double grown = now[kept * Bubbles.STATE + Bubbles.RADIUS];
+            System.out.printf("radii %.2f and %.2f mm, touching: %d left after %.0f s, of radius %.2f mm (%.2f for the "
+                    + "air of both)%n", 1000 * r0, 1000 * r1, left, 5 * Bubbles.MERGE_TIME, 1000 * grown,
+                    1000 * Bubbles.merged(r0, r1));
+            assertEquals(1, left, "the two are one");
+            assertEquals(Bubbles.merged(r0, r1), grown, 1e-6, "with the air of both");
+            assertEquals(r0 >= r1 ? 0 : 1, kept, "the larger took the smaller in");
         }
     }
 
@@ -219,6 +265,7 @@ class BubblesTest {
              ParticleSimulation3 water = water(context, 0);
              Caustics light = water.caustics(1, 128, 384, CAP)) {
             run(light, 0);
+            light.bubblePhysics(false, false);                  // none bursting or merging while it is watched
             int slot = longLived(0);
             double r = radius(slot);
             float x = (float) (Flip3.WALL + (r + 0.005) / CELL);
@@ -243,6 +290,7 @@ class BubblesTest {
              ParticleSimulation3 water = water(context, 0);
              Caustics light = water.caustics(1, 128, 384, CAP)) {
             run(light, 0);
+            light.bubblePhysics(false, false);                  // none bursting or merging while it is watched
             float top = surface(light, 20, 20);
             double half = 0.05;
             Solid box = Solid.resting(20 * CELL, top * CELL, 20 * CELL, half, half, half);
@@ -264,13 +312,9 @@ class BubblesTest {
         }
     }
 
-    /** The first slot from {@code from} that lasts longer than any of these tests watches. */
+    /** A slot for a test that holds bursting and merging still, so any lasts: the one asked for. */
     private static int longLived(int from) {
-        int slot = from;
-        while (TRAITS[slot * Bubbles.TRAIT + 2] < 25) {
-            slot++;
-        }
-        return slot;
+        return from;
     }
 
     /** What a run of the light costs, with and without bubbles, and with many floating: printed, with -Dbubbles.bench. */
@@ -365,6 +409,7 @@ class BubblesTest {
         state[slot * Bubbles.STATE + 1] = y;
         state[slot * Bubbles.STATE + 2] = z;
         state[slot * Bubbles.STATE + 3] = kind;
+        state[slot * Bubbles.STATE + Bubbles.RADIUS] = (float) radius(slot);
     }
 
     private static int alive(float[] state) {

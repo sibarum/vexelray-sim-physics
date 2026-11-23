@@ -33,6 +33,7 @@ import static dev.supirvast.vastir.build.Body.mix;
 import static dev.supirvast.vastir.build.Body.mul;
 import static dev.supirvast.vastir.build.Body.neg;
 import static dev.supirvast.vastir.build.Body.not;
+import static dev.supirvast.vastir.build.Body.or;
 import static dev.supirvast.vastir.build.Body.sqrt;
 import static dev.supirvast.vastir.build.Body.sub;
 import static dev.supirvast.vastir.build.Body.toFloat;
@@ -54,16 +55,18 @@ import static dev.supirvast.vastir.build.Body.v;
  *
  * <h2>Made</h2>
  *
- * A fluid particle at the surface, within {@link #BAND} below it, moving faster than {@link #SLOW}, entrains air at a
- * rate rising to {@link #RATE} a second at {@link #FAST}: water striking water, a jet plunging, a sheet falling back. The
- * bubble is made where the particle is, held under the surface, in a slot taken round a ring of {@link #CAP}: when the
- * ring is full the oldest is overwritten.
+ * A fluid particle at the surface, within {@link #BAND} below it, plunging down through it faster than {@link #SLOW},
+ * entrains air at a rate rising to {@link #RATE} a second at {@link #FAST}: water striking water, a jet plunging, a
+ * sheet falling back. Water sliding along the surface, however fast, as round a box spun in it, traps none. The bubble
+ * is made where the particle is, held under the surface, in a slot taken round a ring of {@link #CAP}: when the ring is
+ * full the oldest is overwritten.
  *
  * <h2>Sized</h2>
  *
- * Each slot's radius is drawn once, from a log-normal of median {@link #MEDIAN} and spread {@link #SPREAD}, held between
- * {@link #SMALLEST} and {@link #LARGEST}: what a splash leaves is a range of sizes, not one. What follows from a radius
- * is worked out with it, on the host ({@link #traits}): its rise, its lifetime, and how deep it dimples the surface.
+ * A bubble starts at its slot's radius, drawn once, from a log-normal of median {@link #MEDIAN} and spread
+ * {@link #SPREAD}, held between {@link #SMALLEST} and {@link #LARGEST}: what a splash leaves is a range of sizes, not one.
+ * The radius is then the bubble's own ({@link #RADIUS}), and grows when it takes another in; its rise and how deep it
+ * dimples the surface are worked out from it where they are needed.
  *
  * <h2>Rising</h2>
  *
@@ -97,11 +100,14 @@ import static dev.supirvast.vastir.build.Body.v;
  * climbs another bubble's: {@code 2πσ·q·|∇h|}. So bubbles gather along the walls and against the box, held there by the
  * walls and by the box's side as a contact.
  *
- * <h2>Bursting</h2>
+ * <h2>Merging and bursting</h2>
  *
- * A floating bubble's film drains until it breaks. When is a matter of chance, so each slot draws its lifetime once, an
- * exponential of mean {@link #LIFE} at the median radius, shorter for a larger bubble, whose larger cap drains sooner.
- * A bubble the solid takes in, or left out of the water, is gone at once.
+ * Two floating bubbles touching share a film, which drains until it breaks and they are one ({@link #choose},
+ * {@link #merge}): at random, one in {@link #MERGE_TIME} seconds a pair, the larger taking the smaller in, its radius
+ * {@code ∛(r₁³ + r₂³)} so the air of both is kept. A floating bubble's own film fails at random too, at a rate that goes as
+ * its area, so its mean lifetime is {@code LIFE·(MEDIAN/R)²}: a bubble grown by merging bursts the sooner for it, and
+ * one of a few centimetres within seconds. A rising bubble the solid takes in, or one left out of the water, is gone at
+ * once.
  *
  * <h2>Where</h2>
  *
@@ -121,15 +127,35 @@ public final class Bubbles {
 
     /**
      * The words a bubble's state takes: {@code x, y, z} in nodes, its kind, its age on the surface, its move this pass in
-     * nodes (5, 6), and the same again for the contacts' passes to write while they read the first (7, 8), spare.
+     * nodes (5, 6), the same again for the contacts' passes to write while they read the first (7, 8), and its radius in
+     * metres ({@link #RADIUS}), which grows when it takes in another.
      */
     static final int STATE = 10;
 
-    /** The words a slot's traits take: radius in metres, rise in metres a second, lifetime in seconds, meniscus. */
-    static final int TRAIT = 4;
+    /** Where in a bubble's state its radius is, in metres. */
+    static final int RADIUS = 9;
 
-    /** The run's parameters: the seconds since the last, a node in metres, the run's count, spare. */
+    /** The words a slot's traits take: the radius a bubble made in it starts at, in metres. */
+    static final int TRAIT = 1;
+
+    /**
+     * The run's parameters: the seconds since the last, a node in metres, the run's count, and what is on, as bits:
+     * {@link #BURST} and {@link #MERGE}, both unless a test holds one still.
+     */
     static final int PARAMS = 4;
+
+    /** The bit that lets floating bubbles burst. */
+    static final int BURST = 1;
+
+    /** The bit that lets touching bubbles merge. */
+    static final int MERGE = 2;
+
+    /**
+     * How long two floating bubbles touching take to merge, on average, in seconds: the film between them drains and
+     * breaks, and the two are one, their air together. Tap water's surfactants slow it to seconds; clean water's takes
+     * milliseconds. A tuning, as how much air is entrained is.
+     */
+    static final double MERGE_TIME = 2;
 
     /** The passes a step the floating bubbles draw together and are pushed apart in. */
     static final int SUBSTEPS = 4;
@@ -158,15 +184,21 @@ public final class Bubbles {
 
     /**
      * A floating bubble's mean lifetime at the median radius, in seconds: tap water's, whose surfactants slow a film's
-     * draining to tens of seconds where clean water's breaks in a few. Long enough for a raft to sort itself.
+     * draining to tens of seconds where clean water's breaks in a few. Its film fails at random, at a rate that goes as
+     * its area, so the mean goes as {@code LIFE·(MEDIAN/R)²}: a bubble twice the median lasts a quarter as long, and one
+     * grown by merging to a few centimetres, seconds at most.
      */
     static final double LIFE = 20;
 
-    /** The speeds at which a surface particle starts to entrain air, and entrains it fully, in metres a second. */
-    static final double SLOW = 0.4;
-    static final double FAST = 2.0;
+    /**
+     * The speeds at which water plunging down through the surface starts to entrain air, and entrains it fully, in metres
+     * a second: low, because the grid smears a plunge over a node and more, so water falling back reads slower there
+     * than it falls.
+     */
+    static final double SLOW = 0.2;
+    static final double FAST = 1.0;
     /** How many bubbles a surface particle makes a second at {@link #FAST}. */
-    static final double RATE = 40;
+    static final double RATE = 150;
     /** How far under the surface a particle entrains air, in metres; and how far over it, a crest's. */
     static final double BAND = 0.02;
     static final double OVER = 0.005;
@@ -268,23 +300,39 @@ public final class Bubbles {
     }
 
     /**
-     * Each slot's traits, drawn once: {@link #TRAIT} words a slot, its radius, rise, lifetime and meniscus, as float
-     * bits ready to be written.
+     * Each slot's traits, drawn once: the radius a bubble made in it starts at, as float bits ready to be written.
      */
     static int[] traits(int cap, long seed) {
         Random random = new Random(seed);
         int[] words = new int[cap * TRAIT];
         for (int s = 0; s < cap; s++) {
             double r = MEDIAN * Math.exp(SPREAD * random.nextGaussian());
-            r = Math.max(SMALLEST, Math.min(LARGEST, r));
-            double mean = LIFE * Math.sqrt(MEDIAN / r);
-            double life = -mean * Math.log(1 - random.nextDouble());
-            double[] t = {r, rise(r), life, meniscus(r)};
-            for (int k = 0; k < TRAIT; k++) {
-                words[s * TRAIT + k] = Float.floatToRawIntBits((float) t[k]);
-            }
+            words[s * TRAIT] = Float.floatToRawIntBits((float) Math.max(SMALLEST, Math.min(LARGEST, r)));
         }
         return words;
+    }
+
+    /** A floating bubble's mean lifetime at {@code radius}, in seconds: {@code LIFE·(MEDIAN/R)²}. */
+    static double lifetime(double radius) {
+        return LIFE * (MEDIAN / radius) * (MEDIAN / radius);
+    }
+
+    /** The radius of the bubble two make when they merge, their air together: {@code ∛(r₁³ + r₂³)}. */
+    static double merged(double r1, double r2) {
+        return Math.cbrt(r1 * r1 * r1 + r2 * r2 * r2);
+    }
+
+    /** {@link #rise(double)} on the device, for a radius in metres. */
+    private static Expr rise(Body b, String name, Expr radius) {
+        LocalVar r = b.let(name + "r", radius);
+        LocalVar stokes = b.let(name + "stokes", div(mul(f(2 * G), mul(v(r), v(r))), f(9 * NU)));
+        LocalVar wave2 = b.let(name + "wave2", add(div(f(2.14 * SIGMA / (2 * RHO)), v(r)), mul(f(0.505 * G * 2), v(r))));
+        return div(f(1), sqrt(add(div(f(1), mul(v(stokes), v(stokes))), div(f(1), v(wave2)))));
+    }
+
+    /** {@link #meniscus(double)} on the device: {@code R³/3ℓc²}. */
+    private static Expr meniscus(Expr radius) {
+        return div(mul(mul(radius, radius), radius), f(3 * CAPILLARY * CAPILLARY));
     }
 
     // --- on the device -------------------------------------------------------------------------------------------
@@ -314,10 +362,8 @@ public final class Bubbles {
             LocalVar z = t.let("z", load(p[2], v(c)));
             LocalVar h = t.let("h", height(t, "h", smooth, v(x), v(z), nx, nz));
             LocalVar below = t.let("below", mul(sub(v(h), v(y)), v(metres)));
-            Expr pu = load(p[3], v(c));
-            Expr pv = load(p[4], v(c));
-            Expr pw = load(p[5], v(c));
-            LocalVar speed = t.let("speed", mul(sqrt(add(add(mul(pu, pu), mul(pv, pv)), mul(pw, pw))), v(metres)));
+            // Water plunging down through the surface traps air; water sliding along it, however fast, does not.
+            LocalVar speed = t.let("speed", mul(neg(load(p[4], v(c))), v(metres)));
             t.when(and(and(gt(v(below), f(-OVER)), lt(v(below), f(BAND))), gt(v(speed), f(SLOW))), s -> {
                 LocalVar chance = s.let("chance", mul(mul(f(RATE), v(dt)),
                         clamp(div(sub(v(speed), f(SLOW)), f(FAST - SLOW)), f(0), f(1))));
@@ -326,7 +372,8 @@ public final class Bubbles {
                     LocalVar taken = r.fetchAtomic("taken", AtomicOp.ADD, counter, i(0), i(1));
                     LocalVar slot = r.let("slot", bitAnd(v(taken), i(cap - 1)));
                     LocalVar base = r.let("base", mul(v(slot), i(STATE)));
-                    LocalVar radius = r.let("radius", div(load(traits, mul(v(slot), i(TRAIT))), v(metres)));
+                    LocalVar size = r.let("size", load(traits, mul(v(slot), i(TRAIT))));
+                    LocalVar radius = r.let("radius", div(v(size), v(metres)));
                     r.store(state, v(base), v(x));
                     r.store(state, add(v(base), i(1)), min(v(y), sub(v(h), v(radius))));
                     r.store(state, add(v(base), i(2)), v(z));
@@ -334,6 +381,7 @@ public final class Bubbles {
                     r.store(state, add(v(base), i(4)), f(0));
                     r.store(state, add(v(base), i(5)), f(0));
                     r.store(state, add(v(base), i(6)), f(0));
+                    r.store(state, add(v(base), i(RADIUS)), v(size));
                 });
             });
         });
@@ -361,10 +409,9 @@ public final class Bubbles {
             t.when(gt(v(kind), f(0.5)), u -> {
                 LocalVar dt = u.let("dt", load(param, i(0)));
                 LocalVar metres = u.let("metres", load(param, i(1)));
-                LocalVar tb = u.let("tb", mul(v(s), i(TRAIT)));
-                LocalVar radius = u.let("radius", div(load(traits, v(tb)), v(metres)));
-                LocalVar rise = u.let("rise", div(load(traits, add(v(tb), i(1))), v(metres)));
-                LocalVar life = u.let("life", load(traits, add(v(tb), i(2))));
+                LocalVar rm = u.let("rm", load(state, add(v(base), i(RADIUS))));
+                LocalVar radius = u.let("radius", div(v(rm), v(metres)));
+                LocalVar rise = u.let("rise", div(rise(u, "rise", v(rm)), v(metres)));
                 LocalVar x = u.let("x", load(state, v(base)));
                 LocalVar y = u.let("y", load(state, add(v(base), i(1))));
                 LocalVar z = u.let("z", load(state, add(v(base), i(2))));
@@ -389,7 +436,11 @@ public final class Bubbles {
                 u.when(gt(v(kind), f(1.5)), w -> {
                     w.set(y, v(top));
                     w.set(age, add(v(age), v(dt)));
-                    w.when(gt(v(age), v(life)), r -> r.set(kind, f(EMPTY)));
+                    // Its film breaks at random, at a rate that goes as its area: a larger cap has more film to fail.
+                    w.when(and(gt(bitAnd(toInt(load(param, i(3))), i(BURST)), i(0)),
+                            lt(hash01(w, "burst", v(s), toInt(load(param, i(2)))),
+                                    div(mul(v(dt), mul(v(rm), v(rm))), f(LIFE * MEDIAN * MEDIAN)))),
+                            q -> q.set(kind, f(EMPTY)));
                 });
                 // Under the floor, or where the solid is: gone.
                 u.when(lt(v(y), f(Flip3.WALL)), w -> w.set(kind, f(EMPTY)));
@@ -461,8 +512,8 @@ public final class Bubbles {
                 LocalVar listAt = u.let("listAt", mul(v(s), i(MOST_CONTACTS)));
                 LocalVar x = u.let("x", load(state, v(base)));
                 LocalVar z = u.let("z", load(state, add(v(base), i(2))));
-                LocalVar ri = u.let("ri", load(traits, mul(v(s), i(TRAIT))));
-                LocalVar qi = u.let("qi", load(traits, add(mul(v(s), i(TRAIT)), i(3))));
+                LocalVar ri = u.let("ri", load(state, add(v(base), i(RADIUS))));
+                LocalVar qi = u.let("qi", meniscus(v(ri)));
                 // Metres a second for each newton: a sphere's drag in water, 6πμR.
                 LocalVar mobility = u.let("mobility", div(f(1), mul(f(6 * Math.PI * MU), v(ri))));
                 LocalVar moveX = u.let("moveX", f(0));
@@ -470,7 +521,7 @@ public final class Bubbles {
                 Neighbours around = new Neighbours(state, heads, next, traits, s, x, z, metres, nx, nz);
                 if (pulling) {
                     around.each(u, "p", (o, n, ddx, ddz, d, rj, other) -> {
-                        LocalVar qj = o.let(n + "qj", load(traits, add(mul(other, i(TRAIT)), i(3))));
+                        LocalVar qj = o.let(n + "qj", meniscus(rj));
                         // F = 2πσ q₁q₂ K₁(d/ℓc)/ℓc, with K₁(x) ≈ e^−x √(1 + πx/2) / x.
                         LocalVar kx = o.let(n + "kx", div(d, f(CAPILLARY)));
                         LocalVar k1 = o.let(n + "k1", div(mul(Expr.MathCall.exp(neg(v(kx))),
@@ -569,7 +620,7 @@ public final class Bubbles {
                 LocalVar metres = u.let("metres", load(param, i(1)));
                 LocalVar x = u.let("x", load(state, v(base)));
                 LocalVar z = u.let("z", load(state, add(v(base), i(2))));
-                LocalVar ri = u.let("ri", load(traits, mul(v(s), i(TRAIT))));
+                LocalVar ri = u.let("ri", load(state, add(v(base), i(RADIUS))));
                 // This bubble's move and the others', in metres.
                 LocalVar mx = u.let("mx", mul(load(state, add(v(base), i(from))), v(metres)));
                 LocalVar mz = u.let("mz", mul(load(state, add(v(base), i(from + 1))), v(metres)));
@@ -620,7 +671,7 @@ public final class Bubbles {
                     LocalVar ddx = o.let(n + "dx", mul(sub(load(state, v(ob)), v(x)), v(metres)));
                     LocalVar ddz = o.let(n + "dz", mul(sub(load(state, add(v(ob), i(2))), v(z)), v(metres)));
                     LocalVar d = o.let(n + "d", add(sqrt(add(mul(v(ddx), v(ddx)), mul(v(ddz), v(ddz)))), f(1e-7)));
-                    LocalVar rj = o.let(n + "rj", load(traits, mul(v(other), i(TRAIT))));
+                    LocalVar rj = o.let(n + "rj", load(state, add(v(ob), i(RADIUS))));
                     pair.meet(o, n, v(ddx), v(ddz), v(d), v(rj), v(other));
                 });
             }
@@ -685,7 +736,7 @@ public final class Bubbles {
                                 LocalVar ddz = o.let(n + "dz", mul(sub(load(state, add(v(ob), i(2))), v(z)), v(metres)));
                                 LocalVar d = o.let(n + "d",
                                         add(sqrt(add(mul(v(ddx), v(ddx)), mul(v(ddz), v(ddz)))), f(1e-7)));
-                                LocalVar rj = o.let(n + "rj", load(traits, mul(v(other), i(TRAIT))));
+                                LocalVar rj = o.let(n + "rj", load(state, add(v(ob), i(RADIUS))));
                                 pair.meet(o, n, v(ddx), v(ddz), v(d), v(rj), v(other));
                             });
                             l.set(j, load(next, v(other)));
@@ -713,7 +764,7 @@ public final class Bubbles {
         b.when(lt(v(s), i(cap)), t -> {
             LocalVar base = t.let("base", mul(v(s), i(STATE)));
             t.when(gt(load(state, add(v(base), i(3))), f(1.5)), u -> {
-                LocalVar radius = u.let("radius", div(load(traits, mul(v(s), i(TRAIT))), load(param, i(1))));
+                LocalVar radius = u.let("radius", div(load(state, add(v(base), i(RADIUS))), load(param, i(1))));
                 LocalVar x = u.let("x", add(load(state, v(base)), load(state, add(v(base), i(5)))));
                 LocalVar z = u.let("z", add(load(state, add(v(base), i(2))), load(state, add(v(base), i(6)))));
                 walls(u, x, z, radius, nx, nz);
@@ -753,13 +804,103 @@ public final class Bubbles {
             LocalVar to = t.let("to", add(i(offset + HEADER), mul(v(s), i(SHOWN))));
             LocalVar radius = t.let("radius", f(0));
             t.when(gt(load(state, add(v(base), i(3))), f(0.5)),
-                    u -> u.set(radius, div(load(traits, mul(v(s), i(TRAIT))), load(param, i(1)))));
+                    u -> u.set(radius, div(load(state, add(v(base), i(RADIUS))), load(param, i(1)))));
             for (int k = 0; k < 3; k++) {
                 t.store(shown, add(v(to), i(k)), load(state, add(v(base), i(k))));
             }
             t.store(shown, add(v(to), i(3)), v(radius));
         });
         return new Function("bubblesPublish", new Type.FunctionType(Type.VOID, List.of()), b.finish());
+    }
+
+    /**
+     * One invocation a slot: a floating bubble chooses at most one it touches to merge with this step, each pair it
+     * touches rolling its own chance, {@code dt / MERGE_TIME}, the same roll from either side. Written to {@code choice}
+     * as the other's slot plus one, zero for none. Bindings: {@code state} (0), the last round's {@code contacts} (1),
+     * {@code choice} (2), {@code bubbleParams} (3).
+     */
+    static Function choose(int cap) {
+        Buffer state = new Buffer("state", 0, F32);
+        Buffer list = new Buffer("contacts", 1, I32);
+        Buffer choice = new Buffer("choice", 2, I32);
+        Buffer param = new Buffer("bubbleParams", 3, F32);
+        Body b = new Body();
+        LocalVar s = b.let("s", new Expr.InvocationId());
+        b.when(lt(v(s), i(cap)), t -> {
+            LocalVar chosen = t.let("chosen", i(0));
+            LocalVar base = t.let("base", mul(v(s), i(STATE)));
+            t.when(and(gt(load(state, add(v(base), i(3))), f(1.5)),
+                    gt(bitAnd(toInt(load(param, i(3))), i(MERGE)), i(0))), u -> {
+                LocalVar chance = u.let("chance", div(load(param, i(0)), f(MERGE_TIME)));
+                LocalVar run = u.let("run", toInt(load(param, i(2))));
+                LocalVar x = u.let("x", load(state, v(base)));
+                LocalVar z = u.let("z", load(state, add(v(base), i(2))));
+                LocalVar metres = u.let("metres", load(param, i(1)));
+                LocalVar ri = u.let("ri", load(state, add(v(base), i(RADIUS))));
+                for (int k = 0; k < MOST_CONTACTS; k++) {
+                    String n = "m" + k;
+                    LocalVar entry = u.let(n + "e", load(list, add(mul(v(s), i(MOST_CONTACTS)), i(k))));
+                    u.when(and(gt(v(entry), i(0)), eq(v(chosen), i(0))), o -> {
+                        LocalVar other = o.let(n + "o", sub(v(entry), i(1)));
+                        LocalVar ob = o.let(n + "ob", mul(v(other), i(STATE)));
+                        LocalVar ddx = o.let(n + "dx", mul(sub(load(state, v(ob)), v(x)), v(metres)));
+                        LocalVar ddz = o.let(n + "dz", mul(sub(load(state, add(v(ob), i(2))), v(z)), v(metres)));
+                        LocalVar d = o.let(n + "d", sqrt(add(mul(v(ddx), v(ddx)), mul(v(ddz), v(ddz)))));
+                        LocalVar reach = o.let(n + "reach", add(v(ri), load(state, add(v(ob), i(RADIUS)))));
+                        Expr touching = lt(sub(v(d), v(reach)), mul(f(TOUCH), v(reach)));
+                        Expr floating = gt(load(state, add(v(ob), i(3))), f(1.5));
+                        o.when(and(touching, floating), p -> {
+                            // The pair's own roll: its sum and product are the same whichever of the two asks.
+                            LocalVar roll = p.let(n + "roll", hash01(p, n + "roll", add(v(s), v(other)),
+                                    add(mul(v(s), v(other)), mul(v(run), i(7919)))));
+                            p.when(lt(v(roll), v(chance)), q -> q.set(chosen, v(entry)));
+                        });
+                    });
+                }
+            });
+            t.store(choice, v(s), v(chosen));
+        });
+        return new Function("bubblesChoose", new Type.FunctionType(Type.VOID, List.of()), b.finish());
+    }
+
+    /**
+     * One invocation a slot: where two bubbles chose each other ({@link #choose}), they are one. The larger takes the
+     * smaller in, its radius {@code ∛(r₁³ + r₂³)}, the air of both, its centre where their air's was; the smaller is gone.
+     * Each of the two writes only itself, so neither reads what the other writes. Bindings: {@code state} (0),
+     * {@code choice} (1).
+     */
+    static Function merge(int cap) {
+        Buffer state = new Buffer("state", 0, F32);
+        Buffer choice = new Buffer("choice", 1, I32);
+        Body b = new Body();
+        LocalVar s = b.let("s", new Expr.InvocationId());
+        b.when(lt(v(s), i(cap)), t -> {
+            LocalVar chose = t.let("chose", load(choice, v(s)));
+            t.when(gt(v(chose), i(0)), u -> {
+                LocalVar other = u.let("other", sub(v(chose), i(1)));
+                u.when(eq(load(choice, v(other)), add(v(s), i(1))), w -> {
+                    LocalVar base = w.let("base", mul(v(s), i(STATE)));
+                    LocalVar ob = w.let("ob", mul(v(other), i(STATE)));
+                    LocalVar ri = w.let("ri", load(state, add(v(base), i(RADIUS))));
+                    LocalVar rj = w.let("rj", load(state, add(v(ob), i(RADIUS))));
+                    // The larger takes the smaller in; of two the same, the lower slot.
+                    Expr taker = or(gt(v(ri), v(rj)), and(not(gt(v(rj), v(ri))), lt(v(s), v(other))));
+                    LocalVar vi = w.let("vi", mul(mul(v(ri), v(ri)), v(ri)));
+                    LocalVar vj = w.let("vj", mul(mul(v(rj), v(rj)), v(rj)));
+                    LocalVar both = w.let("both", add(v(vi), v(vj)));
+                    w.when(taker, p -> {
+                        for (int k : new int[] {0, 2}) {
+                            p.store(state, add(v(base), i(k)), div(add(mul(load(state, add(v(base), i(k))), v(vi)),
+                                    mul(load(state, add(v(ob), i(k))), v(vj))), v(both)));
+                        }
+                        p.store(state, add(v(base), i(RADIUS)),
+                                Expr.MathCall.pow(v(both), f(1.0 / 3)));
+                    });
+                    w.when(not(taker), p -> p.store(state, add(v(base), i(3)), f(EMPTY)));
+                });
+            });
+        });
+        return new Function("bubblesMerge", new Type.FunctionType(Type.VOID, List.of()), b.finish());
     }
 
     /** One invocation a word: {@code state} (0) emptied, every slot with it. */

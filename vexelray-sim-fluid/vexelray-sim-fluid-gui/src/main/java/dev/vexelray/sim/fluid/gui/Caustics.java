@@ -153,11 +153,14 @@ public final class Caustics implements AutoCloseable {
     private final ResidentBuffer heads;
     private final ResidentBuffer next;
     private final ResidentBuffer contacts;
+    private final ResidentBuffer choice;
     private final DispatchSequence emptied;
     private final DispatchSequence sequence;
     private Completion last;
     /** How many times the bubbles have been run: each run's dice differ. */
     private int runs;
+    /** What of the bubbles' physics is on, as {@link Bubbles#BURST} and {@link Bubbles#MERGE}: both, unless a test holds one. */
+    private int physics = Bubbles.BURST | Bubbles.MERGE;
 
     /**
      * @param accelerator the simulation's, where {@code mass} is
@@ -238,6 +241,7 @@ public final class Caustics implements AutoCloseable {
             heads = accelerator.allocate(I32, columns);
             next = accelerator.allocate(I32, cap);
             contacts = accelerator.allocate(I32, cap * Bubbles.MOST_CONTACTS);
+            choice = accelerator.allocate(I32, cap);
             List<KernelColumn> spawnColumns = new ArrayList<>(List.of(column("smooth", 0, F32, columns),
                     column("state", 1, F32, cap * Bubbles.STATE), column("traits", 2, F32, cap * Bubbles.TRAIT),
                     column("counter", 3, I32, 1), column("bubbleParams", 4, F32, Bubbles.PARAMS)));
@@ -291,6 +295,14 @@ public final class Caustics implements AutoCloseable {
                             .dispatch(apply, List.of(smooth, state, traits, bubbleParams, params), cap);
                 }
             }
+            // Then the floating bubbles touching may merge, each pair choosing the other, from the last round's contacts.
+            KernelHandle choose = register(Bubbles.choose(cap), List.of(
+                    column("state", 0, F32, cap * Bubbles.STATE), column("contacts", 1, I32, cap * Bubbles.MOST_CONTACTS),
+                    column("choice", 2, I32, cap), column("bubbleParams", 3, F32, Bubbles.PARAMS)));
+            KernelHandle merge = register(Bubbles.merge(cap), List.of(
+                    column("state", 0, F32, cap * Bubbles.STATE), column("choice", 1, I32, cap)));
+            steps.dispatch(choose, List.of(state, contacts, choice, bubbleParams), cap)
+                    .dispatch(merge, List.of(state, choice), cap);
             steps.dispatch(publish, List.of(state, traits, bubbleParams, shown), cap);
             KernelHandle empty = register(Bubbles.empty(cap * Bubbles.STATE),
                     List.of(column("state", 0, F32, cap * Bubbles.STATE)));
@@ -308,6 +320,7 @@ public final class Caustics implements AutoCloseable {
             heads = null;
             next = null;
             contacts = null;
+            choice = null;
             emptied = null;
         }
         sequence = steps
@@ -378,7 +391,8 @@ public final class Caustics implements AutoCloseable {
                 last.await();
             }
             bubbleParams.poke(new int[] {Float.floatToRawIntBits((float) seconds),
-                    Float.floatToRawIntBits((float) metres), Float.floatToRawIntBits(runs++ & 0xffffff), 0});
+                    Float.floatToRawIntBits((float) metres), Float.floatToRawIntBits(runs++ & 0xffffff),
+                    Float.floatToRawIntBits(physics)});
         }
         run(sunX, sunY, sunZ, dispersion, solid, metres);
     }
@@ -486,6 +500,11 @@ public final class Caustics implements AutoCloseable {
         return out;
     }
 
+    /** Which of the bubbles' physics is on from the next run: bursting, merging. For tests, which hold one still. */
+    void bubblePhysics(boolean burst, boolean merge) {
+        physics = (burst ? Bubbles.BURST : 0) | (merge ? Bubbles.MERGE : 0);
+    }
+
     /** The bubbles put where {@code values} has them, {@link Bubbles#STATE} floats a slot from the first: for tests. */
     void placeBubbles(float[] values) {
         if (last != null) {
@@ -529,7 +548,7 @@ public final class Caustics implements AutoCloseable {
         for (ResidentBuffer buffer : List.of(params, blurred, heights, smooth, counts, faceCounts, wallCounts, shown)) {
             buffer.close();
         }
-        for (ResidentBuffer buffer : java.util.Arrays.asList(counter, state, traits, bubbleParams, heads, next,
+        for (ResidentBuffer buffer : java.util.Arrays.asList(counter, state, traits, bubbleParams, heads, next, choice,
                 contacts)) {
             if (buffer != null) {
                 buffer.close();

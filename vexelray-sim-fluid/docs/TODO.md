@@ -25,18 +25,18 @@ cannot be fixed from here at all.
         break's thin spread still shows whole at 40³, but a finer splash would lose its finest drops. It runs only where
         `Caustics` does, which every 3D picture of the demos is.
       - **Bubbles** (`Bubbles`, `BubbleTechnique`, 2026-11-23, in place of the spray's drops): air entrained where a
-        surface particle moves faster than `Bubbles.SLOW`, a log-normal of radii, rising at Stokes's and Mendelson's
+        surface particle plunges down through it faster than `Bubbles.SLOW`, a log-normal of radii, rising at Stokes's and Mendelson's
         terminal speed with the grid's flow, floating on the smoothed surface, drawn together by the capillary pull
         (`F = 2πσ q₁q₂ K₁(d/ℓc)/ℓc`), kept only touching by a contact solve, gathering into clumps, climbing the
-        meniscus where the water wets the walls and the box's sides (2026-11-23), and burst at a drawn lifetime. Held by
-        `BubblesTest`. Left:
+        meniscus where the water wets the walls and the box's sides, merging where they touch, and bursting at a rate
+        that goes as their area (2026-11-23). Held by `BubblesTest`. Left:
         - *Clumps sort only weakly.* The contacts are solved at the speed's level (`Bubbles.contact`), so a large bubble
           pulled in shoves small ones aside and a clump's forces sum to nothing; but after 20 s the larger half of a
           clump sits 0.93 to 0.98 as far from its middle as the smaller, pooled over three strewings, and one strewing
           can come out anywhere from 0.86 to 1.08 (`BubblesTest` prints it and does not hold it). The 0.85 to 0.93 first
           reported (2026-11-23) was one strewing that happened to sort well. More rounds a step do not help: twice as
           many settle the overlaps better and merge the clumps into two or three, which sort no better. So what limits
-          it is the model, not the solve: the overstated pull below, bubbles not merging, or the water's flow shearing a
+          it is the model, not the solve: the overstated pull below, or the water's flow shearing a
           raft, which a still pool in a test has none of.
         - *What the bubbles cost*: four rounds a step, each one walk of the cells (the pull, which lists each bubble's
           contacts, up to `Bubbles.MOST_CONTACTS`), 16 contact passes and 12 clean-up passes over those lists. A run of
@@ -46,15 +46,21 @@ cannot be fixed from here at all.
           all 16,384 slots with most empty: supirvast has no indirect dispatch to size them to the floating ones.
         - *A large bubble's pull is overstated*: the meniscus `q = R³/3ℓc²` holds only below the capillary length, and at
           7 mm says 1.5 cm deep. The pull is held to `Bubbles.STRIDE` of a radius a pass, which hides most of it.
-        - *Bubbles do not merge* where their films meet.
+        - *Merging is all at once*: two bubbles that merge are one at the step they do, the larger where their air was;
+          a real pair's film thins visibly first, and the merged bubble rings as it settles. The burst leaves no droplets.
         - *Overlaps up to about a fourteenth of a pair's reach are left* (`BubblesTest` allows 15%): a small bubble pressed a
           little flat between large ones.
         - *A rising bubble the box takes in is popped*, so the air trapped under a box, which would gather under it and
           slip out at its edges, is lost. A floating one is held against the box's side (2026-11-23).
         - *The walls and the box are wetted alike*, at glass's 30° (`Bubbles.CONTACT_ANGLE`), so bubbles climb to both. A
           waxed or plastic box (90° or more) would push them off instead; the angle would be the solid's to say.
-        - *How much air is entrained is a tuning* (`RATE`, `SLOW`, `BAND`), as in the paper the model is from: set by eye so a
-          toss of the box leaves bubbles enough to see round it (`RATE` 40, `SLOW` 0.4 m/s).
+        - *How much air is entrained, and how soon bubbles merge, are tunings* (`RATE`, `SLOW`, `BAND`, `MERGE_TIME`), as
+          in the paper the model is from: set by eye (2026-11-23) so a spun box traps next to none, being water sliding
+          along the surface, and a toss leaves a few dozen (`RATE` 150, `SLOW` 0.2 m/s downward, `MERGE_TIME` 2 s). The
+          plunge is read from the particles' downward speed, which the grid smears, so it reads slower than it falls.
+        - *Bursting is a little slow against its rate*: 931 of 1,156 left after 3 s where the rate says 917, the large
+          ones likewise (`floatingBubblesBurstAtARateThatGoesAsTheirArea`). The dice are an integer hash, not a good
+          generator; it is about 1.5%.
         - *The water does not feel them*, and they are not in the light, its reflections, or the floor's caustics.
         - *Only the coupled demo draws them.* The fluid demo's 3D run (`BoxRun`) would need `caustics(..., Bubbles.CAP)`,
           the bubbles in its `Grid`, and a `BubbleTechnique` in its view.
