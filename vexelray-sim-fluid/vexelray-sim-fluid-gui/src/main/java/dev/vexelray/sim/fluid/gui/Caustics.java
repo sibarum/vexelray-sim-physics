@@ -152,6 +152,7 @@ public final class Caustics implements AutoCloseable {
     private final ResidentBuffer bubbleParams;
     private final ResidentBuffer heads;
     private final ResidentBuffer next;
+    private final ResidentBuffer contacts;
     private final DispatchSequence emptied;
     private final DispatchSequence sequence;
     private Completion last;
@@ -236,6 +237,7 @@ public final class Caustics implements AutoCloseable {
             bubbleParams = accelerator.allocateReadout(F32, Bubbles.PARAMS);
             heads = accelerator.allocate(I32, columns);
             next = accelerator.allocate(I32, cap);
+            contacts = accelerator.allocate(I32, cap * Bubbles.MOST_CONTACTS);
             List<KernelColumn> spawnColumns = new ArrayList<>(List.of(column("smooth", 0, F32, columns),
                     column("state", 1, F32, cap * Bubbles.STATE), column("traits", 2, F32, cap * Bubbles.TRAIT),
                     column("counter", 3, I32, 1), column("bubbleParams", 4, F32, Bubbles.PARAMS)));
@@ -255,7 +257,8 @@ public final class Caustics implements AutoCloseable {
             List<KernelColumn> pairColumns = List.of(
                     column("state", 0, F32, cap * Bubbles.STATE), column("heads", 1, I32, columns),
                     column("next", 2, I32, cap), column("traits", 3, F32, cap * Bubbles.TRAIT),
-                    column("bubbleParams", 4, F32, Bubbles.PARAMS));
+                    column("bubbleParams", 4, F32, Bubbles.PARAMS),
+                    column("contacts", 5, I32, cap * Bubbles.MOST_CONTACTS));
             KernelHandle pull = register(Bubbles.interact(nx, nz, cap, true), pairColumns);
             KernelHandle separate = register(Bubbles.interact(nx, nz, cap, false), pairColumns);
             KernelHandle contactThere = register(Bubbles.contact(nx, nz, cap, 5, 7), pairColumns);
@@ -276,14 +279,14 @@ public final class Caustics implements AutoCloseable {
             for (int pass = 0; pass < Bubbles.SUBSTEPS; pass++) {
                 steps.dispatch(clearHeads, List.of(heads), columns)
                         .dispatch(insert, List.of(state, heads, next), cap)
-                        .dispatch(pull, List.of(state, heads, next, traits, bubbleParams), cap);
+                        .dispatch(pull, List.of(state, heads, next, traits, bubbleParams, contacts), cap);
                 for (int again = 0; again < Bubbles.CONTACTS; again++) {
                     steps.dispatch(again % 2 == 0 ? contactThere : contactBack,
-                            List.of(state, heads, next, traits, bubbleParams), cap);
+                            List.of(state, heads, next, traits, bubbleParams, contacts), cap);
                 }
                 steps.dispatch(apply, List.of(smooth, state, traits, bubbleParams), cap);
                 for (int again = 0; again < Bubbles.SEPARATIONS; again++) {
-                    steps.dispatch(separate, List.of(state, heads, next, traits, bubbleParams), cap)
+                    steps.dispatch(separate, List.of(state, heads, next, traits, bubbleParams, contacts), cap)
                             .dispatch(apply, List.of(smooth, state, traits, bubbleParams), cap);
                 }
             }
@@ -303,6 +306,7 @@ public final class Caustics implements AutoCloseable {
             bubbleParams = null;
             heads = null;
             next = null;
+            contacts = null;
             emptied = null;
         }
         sequence = steps
@@ -524,7 +528,8 @@ public final class Caustics implements AutoCloseable {
         for (ResidentBuffer buffer : List.of(params, blurred, heights, smooth, counts, faceCounts, wallCounts, shown)) {
             buffer.close();
         }
-        for (ResidentBuffer buffer : java.util.Arrays.asList(counter, state, traits, bubbleParams, heads, next)) {
+        for (ResidentBuffer buffer : java.util.Arrays.asList(counter, state, traits, bubbleParams, heads, next,
+                contacts)) {
             if (buffer != null) {
                 buffer.close();
             }

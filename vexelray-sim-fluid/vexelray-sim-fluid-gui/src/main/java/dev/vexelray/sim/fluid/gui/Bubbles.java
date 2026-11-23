@@ -88,7 +88,7 @@ import static dev.supirvast.vastir.build.Body.v;
  * bubbles show. The pull is resisted by the water's drag, {@code 6πμR}, and with no inertia worth keeping a bubble moves
  * at the speed that balances them. Touching bubbles cannot close: the contacts are solved at the speed's level
  * ({@link #contact}), each push equal and opposite and each bubble giving way inversely to its drag, so a large bubble
- * pulled in shoves small ones aside, a clump rearranges, and it sorts, slowly, as the pull says it should. All of it is
+ * pulled in shoves small ones aside and a clump can rearrange, though it sorts only weakly here. All of it is
  * worked in {@link #SUBSTEPS} rounds a step, among the bubbles a node's cell or one beside it holds: past a node, two
  * centimetres, eight capillary lengths, the pull is nothing.
  *
@@ -130,7 +130,7 @@ public final class Bubbles {
     static final int SUBSTEPS = 4;
 
     /** The separating passes after each pull: enough that a raft the pull packs is left only touching. */
-    static final int SEPARATIONS = 8;
+    static final int SEPARATIONS = 12;
 
     static final float EMPTY = 0;
     static final float RISING = 1;
@@ -177,6 +177,15 @@ public final class Bubbles {
 
     /** How much of what it should give way by a bubble gives in a contacts' pass: under one, as it may have several. */
     static final double RELAX = 0.5;
+
+    /** How many contacts a bubble keeps a round: room for small ones packed round a large one. */
+    static final int MOST_CONTACTS = 24;
+
+    /**
+     * How near, as a share of their radii, two bubbles are listed as contacts for a round: wider than {@link #TOUCH},
+     * so a pair that meets during the round is on the list.
+     */
+    static final double NEAR = 0.15;
 
     private Bubbles() {
     }
@@ -416,7 +425,8 @@ public final class Bubbles {
      * <p>Separating: every overlap the moves left pushed out, half by each: what the contacts' passes did not quite
      * settle, cleaned up where they are.
      *
-     * <p>Bindings: {@code state} (0), {@code heads} (1), {@code next} (2), {@code traits} (3), {@code bubbleParams} (4).
+     * <p>Bindings: {@code state} (0), {@code heads} (1), {@code next} (2), {@code traits} (3), {@code bubbleParams} (4),
+     * the round's {@code contacts} (5): written by the pull, read by the clean-up.
      */
     static Function interact(int nx, int nz, int cap, boolean pulling) {
         Buffer state = new Buffer("state", 0, F32);
@@ -424,6 +434,7 @@ public final class Bubbles {
         Buffer next = new Buffer("next", 2, I32);
         Buffer traits = new Buffer("traits", 3, F32);
         Buffer param = new Buffer("bubbleParams", 4, F32);
+        Buffer list = new Buffer("contacts", 5, I32);
         Body b = new Body();
         LocalVar s = b.let("s", new Expr.InvocationId());
         b.when(lt(v(s), i(cap)), t -> {
@@ -431,6 +442,8 @@ public final class Bubbles {
             t.when(gt(load(state, add(v(base), i(3))), f(1.5)), u -> {
                 LocalVar metres = u.let("metres", load(param, i(1)));
                 LocalVar dt = u.let("dt", div(load(param, i(0)), f(SUBSTEPS)));
+                LocalVar listed = u.let("listed", i(0));
+                LocalVar listAt = u.let("listAt", mul(v(s), i(MOST_CONTACTS)));
                 LocalVar x = u.let("x", load(state, v(base)));
                 LocalVar z = u.let("z", load(state, add(v(base), i(2))));
                 LocalVar ri = u.let("ri", load(traits, mul(v(s), i(TRAIT))));
@@ -456,12 +469,21 @@ public final class Bubbles {
                             p.set(moveX, add(v(moveX), div(mul(v(step), ddx), d)));
                             p.set(moveZ, add(v(moveZ), div(mul(v(step), ddz), d)));
                         });
+                        // Touching, or near enough to touch this round: listed, for the passes after.
+                        o.when(and(lt(v(gap), mul(f(NEAR), add(v(ri), rj))), lt(v(listed), i(MOST_CONTACTS))), p -> {
+                            p.store(list, add(v(listAt), v(listed)), add(other, i(1)));
+                            p.set(listed, add(v(listed), i(1)));
+                        });
                     });
+                    for (int k = 0; k < MOST_CONTACTS; k++) {
+                        final int at = k;
+                        u.when(not(lt(i(at), v(listed))), p -> p.store(list, add(v(listAt), i(at)), i(0)));
+                    }
                     LocalVar held = u.let("held", hold(u, "pull", moveX, moveZ, mul(f(STRIDE), v(ri))));
                     u.set(moveX, mul(v(moveX), v(held)));
                     u.set(moveZ, mul(v(moveZ), v(held)));
                 } else {
-                    around.each(u, "s", (o, n, ddx, ddz, d, rj, other) -> {
+                    new Contacts(state, list, traits, s, x, z, metres).each(u, "s", (o, n, ddx, ddz, d, rj, other) -> {
                         LocalVar gap = o.let(n + "gap", sub(d, add(v(ri), rj)));
                         o.when(lt(v(gap), f(0)), p -> {
                             // What overlap the contacts' passes leave is numerical, and split evenly, which a small
@@ -490,7 +512,7 @@ public final class Bubbles {
      * gives way inversely to its drag, this one by {@code rj / (ri + rj)} of it, at {@link #RELAX} so a bubble with
      * many contacts is not overcorrected. So a large bubble pressing on a small one shoves it aside, a clump's forces
      * sum to nothing, and it does not push itself along. Bindings: {@code state} (0), {@code heads} (1), {@code next}
-     * (2), {@code traits} (3), {@code bubbleParams} (4).
+     * (2), {@code traits} (3), {@code bubbleParams} (4), the round's {@code contacts} (5).
      */
     static Function contact(int nx, int nz, int cap, int from, int to) {
         Buffer state = new Buffer("state", 0, F32);
@@ -498,6 +520,7 @@ public final class Bubbles {
         Buffer next = new Buffer("next", 2, I32);
         Buffer traits = new Buffer("traits", 3, F32);
         Buffer param = new Buffer("bubbleParams", 4, F32);
+        Buffer list = new Buffer("contacts", 5, I32);
         Body b = new Body();
         LocalVar s = b.let("s", new Expr.InvocationId());
         b.when(lt(v(s), i(cap)), t -> {
@@ -512,7 +535,7 @@ public final class Bubbles {
                 LocalVar mz = u.let("mz", mul(load(state, add(v(base), i(from + 1))), v(metres)));
                 LocalVar fixX = u.let("fixX", f(0));
                 LocalVar fixZ = u.let("fixZ", f(0));
-                new Neighbours(state, heads, next, traits, s, x, z, metres, nx, nz).each(u, "k",
+                new Contacts(state, list, traits, s, x, z, metres).each(u, "k",
                         (o, n, ddx, ddz, d, rj, other) -> {
                             LocalVar gap = o.let(n + "gap", sub(d, add(v(ri), rj)));
                             o.when(lt(v(gap), mul(f(TOUCH), add(v(ri), rj))), p -> {
@@ -537,6 +560,31 @@ public final class Bubbles {
             });
         });
         return new Function("bubblesContact" + from, new Type.FunctionType(Type.VOID, List.of()), b.finish());
+    }
+
+    /**
+     * The bubbles a floating bubble touched, or nearly, when its round's pull walked its cells: {@link #MOST_CONTACTS}
+     * slots a bubble, each another's slot plus one, zero past the last. What the contacts' and the clean-up's passes read
+     * in place of walking the cells again, which in a dense raft is hundreds of bubbles a pass.
+     */
+    private record Contacts(Buffer state, Buffer list, Buffer traits, LocalVar self, LocalVar x, LocalVar z,
+                            LocalVar metres) {
+
+        void each(Body u, String name, Pair pair) {
+            for (int k = 0; k < MOST_CONTACTS; k++) {
+                String n = name + k;
+                LocalVar entry = u.let(n + "e", load(list, add(mul(v(self), i(MOST_CONTACTS)), i(k))));
+                u.when(gt(v(entry), i(0)), o -> {
+                    LocalVar other = o.let(n + "o", sub(v(entry), i(1)));
+                    LocalVar ob = o.let(n + "ob", mul(v(other), i(STATE)));
+                    LocalVar ddx = o.let(n + "dx", mul(sub(load(state, v(ob)), v(x)), v(metres)));
+                    LocalVar ddz = o.let(n + "dz", mul(sub(load(state, add(v(ob), i(2))), v(z)), v(metres)));
+                    LocalVar d = o.let(n + "d", add(sqrt(add(mul(v(ddx), v(ddx)), mul(v(ddz), v(ddz)))), f(1e-7)));
+                    LocalVar rj = o.let(n + "rj", load(traits, mul(v(other), i(TRAIT))));
+                    pair.meet(o, n, v(ddx), v(ddz), v(d), v(rj), v(other));
+                });
+            }
+        }
     }
 
     /** What a bubble sees of another near it: the way to it, in metres, how far, its radius, and its slot. */

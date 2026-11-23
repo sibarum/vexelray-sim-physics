@@ -27,21 +27,26 @@ cannot be fixed from here at all.
       - **Bubbles** (`Bubbles`, `BubbleTechnique`, 2026-11-23, in place of the spray's drops): air entrained where a
         surface particle moves faster than `Bubbles.SLOW`, a log-normal of radii, rising at Stokes's and Mendelson's
         terminal speed with the grid's flow, floating on the smoothed surface, drawn together by the capillary pull
-        (`F = 2πσ q₁q₂ K₁(d/ℓc)/ℓc`), kept only touching by a contact solve, sorting with their large ones in the middle,
+        (`F = 2πσ q₁q₂ K₁(d/ℓc)/ℓc`), kept only touching by a contact solve, gathering into clumps,
         and burst at a drawn lifetime. Held by `BubblesTest`. Left:
-        - *Sorting costs a quarter of the world's speed.* Clumps sort (the larger half 0.85 to 0.93 as far from a
-          clump's middle as the smaller after 20 s, from 1.0 strewn) because the contacts are solved at the speed's
-          level (`Bubbles.contact`): a large bubble pulled in shoves small ones aside, and a clump's forces sum to
-          nothing. It needs the solve converged: four rounds a step, each a pull, 16 contact passes and 8 clean-up
-          passes over all 16,384 slots, 136 dispatches. A world step goes from 21 ms to 24 to 28 ms, the world from about
-          78% of real time to 60 to 70%. Two rounds cost half and barely sort (0.95 to 1.03); fewer contact or clean-up
-          passes leave bubbles overlapping by a third and do not sort at all. The passes look dispatch-bound (about
-          50 µs each, most slots empty): dispatching only over the floating bubbles, or a Gauss-Seidel solve by colour,
-          might keep the sorting for less.
+        - *Clumps sort only weakly.* The contacts are solved at the speed's level (`Bubbles.contact`), so a large bubble
+          pulled in shoves small ones aside and a clump's forces sum to nothing; but after 20 s the larger half of a
+          clump sits 0.93 to 0.98 as far from its middle as the smaller, pooled over three strewings, and one strewing
+          can come out anywhere from 0.86 to 1.08 (`BubblesTest` prints it and does not hold it). The 0.85 to 0.93 first
+          reported (2026-11-23) was one strewing that happened to sort well. More rounds a step do not help: twice as
+          many settle the overlaps better and merge the clumps into two or three, which sort no better. So what limits
+          it is the model, not the solve: the overstated pull below, bubbles not merging, or the water's flow shearing a
+          raft, which a still pool in a test has none of.
+        - *What the bubbles cost*: four rounds a step, each one walk of the cells (the pull, which lists each bubble's
+          contacts, up to `Bubbles.MOST_CONTACTS`), 16 contact passes and 12 clean-up passes over those lists. A run of
+          the light is 0.7 ms with none floating, 1.35 ms with 3,000 and 3.1 ms with 12,000 (`whatTheBubblesCost`, with
+          `-Dbubbles.bench=true`; walking the cells every pass, 4.0 and 17.4 ms). In the demo a world step is 21 to 23
+          ms, the world 75 to 77% of real time, against about 78% without bubbles. Most of what is left is passes over
+          all 16,384 slots with most empty: supirvast has no indirect dispatch to size them to the floating ones.
         - *A large bubble's pull is overstated*: the meniscus `q = R³/3ℓc²` holds only below the capillary length, and at
           7 mm says 1.5 cm deep. The pull is held to `Bubbles.STRIDE` of a radius a pass, which hides most of it.
         - *Bubbles do not merge* where their films meet.
-        - *Overlaps up to about a tenth of a pair's reach are left* (`BubblesTest` allows 15%): a small bubble pressed a
+        - *Overlaps up to about a fourteenth of a pair's reach are left* (`BubblesTest` allows 15%): a small bubble pressed a
           little flat between large ones.
         - *A bubble the box takes in is popped*, so the air trapped under a box, which would gather under it and slip
           out at its edges, is lost.
