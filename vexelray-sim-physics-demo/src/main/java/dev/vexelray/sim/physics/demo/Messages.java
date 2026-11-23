@@ -58,6 +58,22 @@ final class Messages {
     }
 
     /**
+     * The shoves held now, summed: {@code (au, av, aw)} added to the box's velocity every second it runs, in metres a
+     * second squared, and {@code (aox, aoy, aoz)} to its angular velocity, in radians a second squared, in the world's
+     * frame. State: only what is held now counts, and nothing held is all zeros.
+     */
+    static final Topic<Push> PUSH_TOPIC = Topic.state(Push.class);
+
+    record Push(double au, double av, double aw, double aox, double aoy, double aoz) {
+
+        static final Push NONE = new Push(0, 0, 0, 0, 0, 0);
+
+        boolean none() {
+            return equals(NONE);
+        }
+    }
+
+    /**
      * How the light on the pool's floor is bent apart by colour: {@code dispersion} times water's own, which at this
      * depth parts the colours by less than a millimetre. A sample.
      */
@@ -119,11 +135,11 @@ final class Messages {
         static final Report NONE = new Report(0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, "");
     }
 
-    /** A key or a button. An edge. */
+    /** A key or a button of the transport. An edge. */
     static final Topic<Press> PRESS_TOPIC = Topic.edge(Press.class);
 
     record Press(Act act) {
     }
 
-    enum Act { PAUSE, RESET, DUNK, TOSS, PUSH, PUSH_LEFT, PUSH_RIGHT, TWIRL, FLIP }
+    enum Act { PAUSE, RESET }
 }

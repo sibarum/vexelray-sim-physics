@@ -6,6 +6,7 @@ import dev.vexelray.framework.core.WindowOpened;
 import dev.vexelray.gui.core.Gui;
 import dev.vexelray.gui.core.Node;
 import dev.vexelray.gui.core.TechniqueView;
+import dev.vexelray.gui.core.input.Hold;
 import dev.vexelray.gui.core.input.Shortcut;
 import dev.vexelray.gui.core.layout.LayoutEnums.AlignItems;
 import dev.vexelray.gui.core.layout.LayoutEnums.Direction;
@@ -28,6 +29,7 @@ import dev.vexelray.sim.physics.demo.Messages.Hull;
 import dev.vexelray.sim.physics.demo.Messages.Kick;
 import dev.vexelray.sim.physics.demo.Messages.Light;
 import dev.vexelray.sim.physics.demo.Messages.Press;
+import dev.vexelray.sim.physics.demo.Messages.Push;
 import dev.vexelray.sim.physics.demo.Messages.Report;
 import dev.vexelray.sim.physics.demo.Messages.Showing;
 import dev.vexelray.sim.physics.demo.Messages.Shown;
@@ -63,12 +65,40 @@ final class Screen implements AutoCloseable {
     static final List<Double> DROPS = List.of(0.0, 0.06, 0.2, 0.35);
     /** How far the box is turned when let go, in degrees. */
     static final List<Double> TILTS = List.of(0.0, 10.0, 30.0, 45.0);
-    /** The shoves, in metres a second and radians a second. */
-    private static final double DUNK = 2.0;
-    private static final double TOSS = 3.5;
-    private static final double PUSH = 1.2;
-    private static final double TWIRL = 10;
-    private static final double FLIP = 16;
+    /**
+     * The shoves, each a hold, by a button and a key alike: a kick when it begins, so a tap still shoves, then a steady
+     * push for as long as it is held. The kick in metres a second (radians a second for a spin), the push in metres a
+     * second squared (radians a second squared). The water holds a box pulled out of it hard (the root TODO), so they
+     * are sized to show past it.
+     */
+    enum Shove {
+        DUNK("Dunk", "Push the box under", Key.DOWN, new Kick(0, -1.0, 0, 0, 0, 0), new Push(0, -20, 0, 0, 0, 0)),
+        TOSS("Toss", "Lift the box up", Key.UP, new Kick(0, 1.0, 0, 0, 0, 0), new Push(0, 14, 0, 0, 0, 0)),
+        LEFT("◀", "Push the box left", Key.LEFT, new Kick(-0.6, 0, 0, 0, 0, 0), new Push(-8, 0, 0, 0, 0, 0)),
+        RIGHT("▶", "Push the box right", Key.RIGHT, new Kick(0.6, 0, 0, 0, 0, 0), new Push(8, 0, 0, 0, 0, 0)),
+        TWIRL("Twirl", "Spin the box about its up", Key.T, new Kick(0, 0, 0, 0, 5, 0), new Push(0, 0, 0, 0, 40, 0)),
+        FLIP("Flip", "Lift the box, turning it over", Key.F, new Kick(0, 1.0, 0, 8, 0, 0),
+                new Push(0, 14, 0, 40, 0, 0));
+
+        final String label;
+        final String says;
+        final Key key;
+        final Kick kick;
+        final Push push;
+
+        Shove(String label, String says, Key key, Kick kick, Push push) {
+            this.label = label;
+            this.says = says;
+            this.key = key;
+            this.kick = kick;
+            this.push = push;
+        }
+
+        /** The keymap action, and the hold's name in the window's tree: {@code physics.dunk}. */
+        String id() {
+            return "physics." + name().toLowerCase(java.util.Locale.ROOT);
+        }
+    }
     /** How far the floor's light is bent apart by colour, as times water's own. */
     static final List<Double> DISPERSIONS = List.of(1.0, 10.0, 20.0, 40.0);
     /** The water's nodes along each side offered: its particles go as the cube of it, and the step's cost with them. */
@@ -92,7 +122,11 @@ final class Screen implements AutoCloseable {
     private final Inspector settings;
     private final Button reset;
     private final Button pause;
-    private final Map<Act, Button> shoves = new EnumMap<>(Act.class);
+    private final Sender<Push> pushing;
+    /** Each shove's hold address in this tree, and how many of its holds have begun, as last heard. */
+    private final Map<String, Shove> holds = new java.util.HashMap<>();
+    private final Map<Shove, Long> starts = new EnumMap<>(Shove.class);
+    private final java.util.EnumSet<Shove> held = java.util.EnumSet.noneOf(Shove.class);
     private final Map<Line, Node> lines = new EnumMap<>(Line.class);
     private TechniqueView view;
     private double density = 0.5;
@@ -103,17 +137,16 @@ final class Screen implements AutoCloseable {
     private double cohesion = Physics.COHESION;
     private double dispersion = Physics.DISPERSION;
     private boolean paused;
-    /** Which way the Push button shoves next: it goes back and forth. */
-    private double pushing = 1;
 
     Screen(Gui gui, Keymap keys, TitleBar titleBar, Sender<Start> start, Sender<Clock> clock,
-           Sender<Light> light, Sender<Kick> kick, Sender<Showing> showing, Sender<Inspector.Values> told,
-           Sender<Press> press) {
+           Sender<Light> light, Sender<Kick> kick, Sender<Push> pushing, Sender<Showing> showing,
+           Sender<Inspector.Values> told, Sender<Press> press) {
         this.gui = gui;
         this.start = start;
         this.clock = clock;
         this.light = light;
         this.kick = kick;
+        this.pushing = pushing;
         this.showing = showing;
         this.told = told;
         RigidTechnique.prepare(Shape.BOXES);
@@ -135,13 +168,15 @@ final class Screen implements AutoCloseable {
         gui.landmark("transport.pause", pause.node());
         Node transport = gui.row().width(Length.FILL).gap(DemoLook.GAP).children(reset.node(), pause.node());
         java.util.List<Node> shoveButtons = new java.util.ArrayList<>();
-        for (Act act : new Act[] {Act.DUNK, Act.TOSS, Act.PUSH, Act.TWIRL}) {
-            String name = act.name().toLowerCase(java.util.Locale.ROOT);
-            Button b = new Button(gui, name.substring(0, 1).toUpperCase(java.util.Locale.ROOT) + name.substring(1))
-                    .name("shove." + name);
+        // Each shove is one hold with two holders, its key and its button: either holds it, and the button lights
+        // while the key does.
+        for (Shove s : Shove.values()) {
+            Hold.Ref hold = keys.hold(s.id(), s.says, Shortcut.of(s.key));
+            Button b = new Button(gui, s.label).holds(hold);
             b.node().width(Length.grow(1f));
-            gui.landmark("shove." + name, b.node());
-            shoves.put(act, b);
+            gui.landmark("shove." + s.name().toLowerCase(java.util.Locale.ROOT), b.node());
+            holds.put(gui.address(s.id()), s);
+            starts.put(s, 0L);
             shoveButtons.add(b.node());
         }
         Node shoveRow = gui.row().width(Length.FILL).gap(DemoLook.GAP).children(shoveButtons.toArray(Node[]::new));
@@ -176,8 +211,8 @@ final class Screen implements AutoCloseable {
             lines.put(line, node);
             readings[line.ordinal()] = node;
         }
-        lines.get(Line.KEYS).text("Space pause · R let go again · ↓ dunk · ↑ toss · ← → push · T twirl · F flip · "
-                + "drag to turn · wheel to zoom");
+        lines.get(Line.KEYS).text("Space pause · R let go again · hold ↓ dunk · ↑ toss · ← → push · T twirl · F flip "
+                + "· drag to turn · wheel to zoom");
         Node heading = gui.text("Readings").font(DemoLook.UI).textSize(DemoLook.HEADING)
                 .textColor(gui.theme().color(Role.INK));
         Node panel = gui.column().direction(Direction.COLUMN)
@@ -199,14 +234,6 @@ final class Screen implements AutoCloseable {
 
         keys.action("physics.pause", "Pause, or run on", Shortcut.of(Key.SPACE)).sends(press, new Press(Act.PAUSE));
         keys.action("physics.reset", "Let the box go again", Shortcut.of(Key.R)).sends(press, new Press(Act.RESET));
-        keys.action("physics.dunk", "Push the box under", Shortcut.of(Key.DOWN)).sends(press, new Press(Act.DUNK));
-        keys.action("physics.toss", "Throw the box up", Shortcut.of(Key.UP)).sends(press, new Press(Act.TOSS));
-        keys.action("physics.left", "Push the box left", Shortcut.of(Key.LEFT)).sends(press, new Press(Act.PUSH_LEFT));
-        keys.action("physics.right", "Push the box right", Shortcut.of(Key.RIGHT))
-                .sends(press, new Press(Act.PUSH_RIGHT));
-        keys.action("physics.twirl", "Spin the box about its up", Shortcut.of(Key.T)).sends(press, new Press(Act.TWIRL));
-        keys.action("physics.flip", "Throw the box up, turning over", Shortcut.of(Key.F))
-                .sends(press, new Press(Act.FLIP));
     }
 
     /** The window is up, and the physics lane with it: the first start. */
@@ -232,32 +259,44 @@ final class Screen implements AutoCloseable {
                 clock.send(new Clock(paused));
             }
             case RESET -> letGo();
-            case DUNK -> kick.send(new Kick(0, -DUNK, 0, 0, 0, 0));
-            case TOSS -> kick.send(new Kick(0, TOSS, 0, 0, 0, 0));
-            case PUSH -> {
-                kick.send(new Kick(pushing * PUSH, 0, 0, 0, 0, 0));
-                pushing = -pushing;
-            }
-            case PUSH_LEFT -> kick.send(new Kick(-PUSH, 0, 0, 0, 0, 0));
-            case PUSH_RIGHT -> kick.send(new Kick(PUSH, 0, 0, 0, 0, 0));
-            case TWIRL -> kick.send(new Kick(0, 0, 0, 0, TWIRL, 0));
-            case FLIP -> kick.send(new Kick(0, TOSS, 0, FLIP, 0, 0));
         }
     }
 
-    /** The transport's buttons, and the shoves'. */
+    /** The transport's buttons. */
     @Subscribe
     public void pressed(Button.Pressed b) {
         if (b.button().equals(reset.address())) {
             press(new Press(Act.RESET));
         } else if (b.button().equals(pause.address())) {
             press(new Press(Act.PAUSE));
-        } else {
-            shoves.forEach((act, button) -> {
-                if (b.button().equals(button.address())) {
-                    press(new Press(act));
+        }
+    }
+
+    /**
+     * A shove's hold moved: a kick for each hold begun since it was last heard (so a tap inside a frame, which never
+     * shows down, still shoves), and the held shoves, summed, told to the physics lane as the push it keeps applying.
+     */
+    @Subscribe
+    public void held(Hold h) {
+        Shove s = holds.get(h.address());
+        if (s == null) {
+            return;
+        }
+        long begun = Math.min(h.starts() - starts.get(s), 3);
+        starts.put(s, h.starts());
+        for (long k = 0; k < begun; k++) {
+            kick.send(s.kick);
+        }
+        if (h.down() ? held.add(s) : held.remove(s)) {
+            double[] a = new double[6];
+            for (Shove on : held) {
+                Push p = on.push;
+                double[] each = {p.au(), p.av(), p.aw(), p.aox(), p.aoy(), p.aoz()};
+                for (int i = 0; i < 6; i++) {
+                    a[i] += each[i];
                 }
-            });
+            }
+            pushing.send(new Push(a[0], a[1], a[2], a[3], a[4], a[5]));
         }
     }
 

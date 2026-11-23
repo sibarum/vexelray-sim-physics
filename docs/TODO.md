@@ -38,7 +38,7 @@
       - **The water holds a box pulled out of it hard**: a 1.8 m/s throw (the demo's shoves, 2026-11-20) is 0.17 m/s
         a tenth of a second later, and a spin of 8 rad/s about a plank's length dies by 7°. Some of that is added mass
         and drag; how much is the solid's nodes taking the water with them, as a no-slip wall, would want a test
-        against a known added mass. The shoves are sized to show past it (`Screen.TOSS` and the rest).
+        against a known added mass. The shoves are sized to show past it (`Screen.Shove`: a kick as a hold begins, then a steady push while held).
       - **The water looks thick** (2026-11-20). Two causes found, each now a choice in the demo:
         - *It held together as if its surface tension were strong*: `J·p = B·(1 − J)` pulls a stretched particle back as
           hard as a squeezed one pushes. `Flip3.params`' `cohesion` keeps a share of that pull; the demo keeps 10%. A
