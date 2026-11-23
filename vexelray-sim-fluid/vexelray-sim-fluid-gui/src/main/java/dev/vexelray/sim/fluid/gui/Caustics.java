@@ -161,6 +161,12 @@ public final class Caustics implements AutoCloseable {
     private int runs;
     /** What of the bubbles' physics is on, as {@link Bubbles#BURST} and {@link Bubbles#MERGE}: both, unless a test holds one. */
     private int physics = Bubbles.BURST | Bubbles.MERGE;
+    /** The air let out of the floor ({@link #air}): where and how wide, in metres, how many a second, and what is owed. */
+    private double airX;
+    private double airZ;
+    private double airSpread;
+    private double airRate;
+    private double owed;
 
     /**
      * @param accelerator the simulation's, where {@code mass} is
@@ -279,7 +285,11 @@ public final class Caustics implements AutoCloseable {
             List<ResidentBuffer> moveBuffers = new ArrayList<>(List.of(smooth, state, traits, bubbleParams));
             moveBuffers.addAll(bubbles.grid());
             moveBuffers.add(params);
+            KernelHandle release = register(Bubbles.release(cap), List.of(
+                    column("state", 0, F32, cap * Bubbles.STATE), column("traits", 1, F32, cap * Bubbles.TRAIT),
+                    column("counter", 2, I32, 1), column("bubbleParams", 3, F32, Bubbles.PARAMS)));
             steps.dispatch(spawn, spawnBuffers, particles)
+                    .dispatch(release, List.of(state, traits, counter, bubbleParams), Bubbles.MOST_RELEASED)
                     .dispatch(move, moveBuffers, cap);
             for (int pass = 0; pass < Bubbles.SUBSTEPS; pass++) {
                 steps.dispatch(clearHeads, List.of(heads), columns)
@@ -390,11 +400,32 @@ public final class Caustics implements AutoCloseable {
             if (last != null) {
                 last.await();
             }
+            // The air let out of the floor in these seconds: whole bubbles, the rest owed to the next run.
+            owed += airRate * seconds;
+            int released = (int) Math.min(Bubbles.MOST_RELEASED, Math.floor(owed));
+            owed = Math.min(owed - released, 1);
             bubbleParams.poke(new int[] {Float.floatToRawIntBits((float) seconds),
                     Float.floatToRawIntBits((float) metres), Float.floatToRawIntBits(runs++ & 0xffffff),
-                    Float.floatToRawIntBits(physics)});
+                    Float.floatToRawIntBits(physics), Float.floatToRawIntBits((float) (airX / metres)),
+                    Float.floatToRawIntBits((float) (airZ / metres)), Float.floatToRawIntBits(released),
+                    Float.floatToRawIntBits((float) (airSpread / metres))});
         }
         run(sunX, sunY, sunZ, dispersion, solid, metres);
+    }
+
+    /**
+     * Air let out of the pool's floor, as from an air stone, from the next run on: {@code perSecond} bubbles a second of
+     * the fluid's time, each its slot's size, from a disc {@code spread} metres across around {@code (x, z)}, in metres
+     * in the contract's frame, as the solid is. They rise from there ({@link Bubbles#release}). None for zero.
+     */
+    public void air(double x, double z, double spread, double perSecond) {
+        airX = x;
+        airZ = z;
+        airSpread = spread / 2;
+        airRate = Math.max(0, perSecond);
+        if (airRate == 0) {
+            owed = 0;
+        }
     }
 
     /**
@@ -413,7 +444,7 @@ public final class Caustics implements AutoCloseable {
         }
         if (bubbleParams != null && runs == 0) {
             // Bubbles that are never given time move nowhere, but are shown at the right size.
-            bubbleParams.poke(new int[] {0, Float.floatToRawIntBits((float) metres), 0, 0});
+            bubbleParams.poke(new int[] {0, Float.floatToRawIntBits((float) metres), 0, 0, 0, 0, 0, 0});
         }
         int[] words = new int[PARAM_WORDS];
         words[0] = Float.floatToRawIntBits((float) sunX);

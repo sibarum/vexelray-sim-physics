@@ -31,7 +31,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static dev.supirvast.vastir.build.Body.F32;
+import static dev.supirvast.vastir.build.Body.abs;
 import static dev.supirvast.vastir.build.Body.add;
+import static dev.supirvast.vastir.build.Body.and;
 import static dev.supirvast.vastir.build.Body.component;
 import static dev.supirvast.vastir.build.Body.div;
 import static dev.supirvast.vastir.build.Body.eq;
@@ -93,6 +95,13 @@ public final class BubbleTechnique implements RenderTechnique {
     /** How tight the sun's glint is, a mirror's: a power of the cosine. */
     private static final double GLINT = 60;
 
+    /**
+     * How a bubble under the water is tinted, as the water between it and the eye tints what is seen through it, about
+     * as the march's clear water does over a hand's depth; and how much of its reflection gets out through the surface.
+     */
+    static final double[] UNDER_TINT = {0.72, 0.9, 1.0};
+    static final double UNDER_ALPHA = 0.8;
+
     /** The push block: the eye, its yaw and pitch, the aspect, the focal length, then the sun in the eye's frame. */
     private static final int PUSH_FLOATS = 12;
     private static final int PUSH_BYTES = PUSH_FLOATS * Float.BYTES;
@@ -105,6 +114,8 @@ public final class BubbleTechnique implements RenderTechnique {
     private final double[] sun;
     private final double cell;
     private GraphicsPipeline pipeline;
+    /** The pass for the bubbles rising through the water, drawn without the depth the water's surface wrote. */
+    private GraphicsPipeline under;
     private DrawCommands commands;
     private Arena arena;
     private MemorySegment push;
@@ -144,8 +155,13 @@ public final class BubbleTechnique implements RenderTechnique {
         // Blended over what is drawn, so drawn after it; tested against the depth but not writing it, so drops behind
         // one another blend in any order instead of the nearer hiding the farther.
         pipeline = new GraphicsPipeline(device, ctx.renderPass(), ctx.width(), ctx.height(),
-                vertexSpirv(), "main", fragmentSpirv(), "main",
+                vertexSpirv(false), "main", fragmentSpirv(false), "main",
                 ctx.hasDepth() ? config.withDepth(GraphicsPipeline.Config.Depth.TEST_ONLY) : config);
+        // The bubbles under the water are behind its surface's depth, so they are drawn without it, first, and hide
+        // themselves behind the solid (vertexSpirv).
+        under = new GraphicsPipeline(device, ctx.renderPass(), ctx.width(), ctx.height(),
+                vertexSpirv(true), "main", fragmentSpirv(true), "main",
+                ctx.hasDepth() ? config.withDepth(GraphicsPipeline.Config.Depth.NONE) : config);
         commands = new DrawCommands(device);
         arena = Arena.ofConfined();
         push = arena.allocate(PUSH_BYTES, Float.BYTES);
@@ -159,17 +175,20 @@ public final class BubbleTechnique implements RenderTechnique {
         float[] words = {(float) eye.x(), (float) eye.y(), (float) eye.z(), (float) eye.yaw(), (float) eye.pitch(),
                 (float) aspect, (float) focalLength, (float) s[0], (float) s[1], (float) s[2], 0, 0};
         MemorySegment.copy(words, 0, push, ValueLayout.JAVA_FLOAT, 0, PUSH_FLOATS);
-        commands.bindPipeline(frame.commandBuffer(), pipeline);
-        commands.bindDescriptorSet(frame.commandBuffer(), pipeline, bindingSet(), frame.bindings());
-        commands.push(frame.commandBuffer(), pipeline, Vk.SHADER_STAGE_VERTEX_BIT | Vk.SHADER_STAGE_FRAGMENT_BIT, push,
-                PUSH_BYTES);
-        commands.draw(frame.commandBuffer(), 6 * grid.bubbles());
+        for (GraphicsPipeline pass : new GraphicsPipeline[] {under, pipeline}) {
+            commands.bindPipeline(frame.commandBuffer(), pass);
+            commands.bindDescriptorSet(frame.commandBuffer(), pass, bindingSet(), frame.bindings());
+            commands.push(frame.commandBuffer(), pass, Vk.SHADER_STAGE_VERTEX_BIT | Vk.SHADER_STAGE_FRAGMENT_BIT, push,
+                    PUSH_BYTES);
+            commands.draw(frame.commandBuffer(), 6 * grid.bubbles());
+        }
     }
 
     @Override
     public void close() {
         if (pipeline != null) {
             pipeline.close();
+            under.close();
             commands.close();
             arena.close();
             pipeline = null;
@@ -214,6 +233,16 @@ public final class BubbleTechnique implements RenderTechnique {
      * march's pinhole.
      */
     byte[] vertexSpirv() {
+        return vertexSpirv(false);
+    }
+
+    /**
+     * The vertex stage for the bubbles on and above the surface, or, {@code under}, those rising through the water: the
+     * feed marks a rising bubble by a negative radius, and each pass folds the other's away. An underwater bubble is
+     * drawn without the view's depth, which holds the water's surface in front of it; so it is hidden here, whole, if
+     * the solid lies between it and the eye, the solid's pose read from the light's parameters in the same slot.
+     */
+    byte[] vertexSpirv(boolean under) {
         PushConstants camera = block();
         Buffer feed = new Buffer(GRID, 0, F32);
         int offset = Caustics.words(grid.nx(), grid.ny(), grid.nz(), grid.light());
@@ -228,7 +257,25 @@ public final class BubbleTechnique implements RenderTechnique {
         b.when(or(or(eq(v(corner), i(1)), eq(v(corner), i(2))), eq(v(corner), i(4))), t -> t.set(cx, f(1)));
         b.when(or(or(eq(v(corner), i(2)), eq(v(corner), i(4))), eq(v(corner), i(5))), t -> t.set(cy, f(1)));
         LocalVar base = b.let("base", add(i(offset + Bubbles.HEADER), mul(v(bubble), i(Bubbles.SHOWN))));
-        LocalVar radius = b.let("radius", mul(load(feed, add(v(base), i(3))), f(cell)));
+        LocalVar shown = b.let("shown", load(feed, add(v(base), i(3))));
+        LocalVar radius = b.let("radius", mul(abs(v(shown)), f(cell)));
+        // This pass's bubbles only: rising ones (a negative radius) under, the rest above.
+        LocalVar theirs = b.let("theirs", under ? lt(v(shown), f(0)) : gt(v(shown), f(0)));
+        if (under) {
+            int params = Caustics.paramsOffset(grid.nx(), grid.ny(), grid.nz(), grid.light());
+            int[] n = {grid.nx(), grid.ny(), grid.nz()};
+            Expr[] centre = new Expr[3];
+            Expr[] toEye = new Expr[3];
+            for (int k = 0; k < 3; k++) {
+                centre[k] = v(b.let("node" + k, load(feed, add(v(base), i(k)))));
+                Expr eye = add(div(pushed(camera, k), f(cell)), f((n[k] - 1) / 2.0));
+                toEye[k] = v(b.let("toEye" + k, sub(eye, centre[k])));
+            }
+            Caustics.Box box = Caustics.Box.load(b, feed, params + 4);
+            Expr hidden = and(gt(load(feed, i(params + Caustics.PARAM_WORDS - 1)), f(0.5)),
+                    box.hits(b, "eye", centre[0], centre[1], centre[2], toEye[0], toEye[1], toEye[2], f(1)));
+            b.when(hidden, t -> t.set(theirs, lt(f(1), f(0))));
+        }
         Expr[] world = new Expr[3];
         int[] nodes = {grid.nx(), grid.ny(), grid.nz()};
         for (int k = 0; k < 3; k++) {
@@ -255,7 +302,7 @@ public final class BubbleTechnique implements RenderTechnique {
                 depth.clipZ(v(qz)),
                 v(qz))));
         // An empty slot, or a bubble at or behind the near plane, is folded to one point: no area.
-        b.when(or(not(gt(v(radius), f(0))), not(gt(v(qz), f(near)))),
+        b.when(or(not(v(theirs)), not(gt(v(qz), f(near)))),
                 t -> t.set(clip, new Expr.VectorConstruct(VEC4, List.of(f(-4), f(-4), f(0.5), f(1)))));
         b.write(Builtin.POSITION, v(clip));
         b.write(InterfaceVar.output("vDisc", DISC_LOCATION, VEC4), vec4(vec3(v(cx), v(cy), v(vz)), v(radius)));
@@ -270,6 +317,15 @@ public final class BubbleTechnique implements RenderTechnique {
      * glint in it; and the depth of the ball's front there. Outside the disc, the far plane, which draws nothing.
      */
     byte[] fragmentSpirv() {
+        return fragmentSpirv(false);
+    }
+
+    /**
+     * The fragment stage, for the bubbles above the surface or {@code under} it. One under is seen through the water:
+     * its light tinted as the water tints it ({@link #UNDER_TINT}), and nothing outside its disc, as there is no depth
+     * test here to refuse it.
+     */
+    byte[] fragmentSpirv(boolean under) {
         PushConstants camera = block();
         ClipCurve depth = new ClipCurve(near, far);
         InterfaceVar disc = InterfaceVar.input("vDisc", DISC_LOCATION, VEC4);
@@ -293,7 +349,11 @@ public final class BubbleTechnique implements RenderTechnique {
         LocalVar along = b.let("along", Expr.MathCall.pow(sub(f(1), v(nz)), f(RIM_POWER)));
         LocalVar alpha = b.let("alpha", min(f(1), add(add(f(CLEAR), mul(f(RIM - CLEAR), v(along))), v(glint))));
         LocalVar light = b.let("light", min(f(1), add(f(0.9), v(glint))));
-        b.write(colour, vec4(vec3(v(light), v(light), v(light)), v(alpha)));
+        // Outside the disc, nothing: the far depth refuses it above, and its alpha does under, where nothing is tested.
+        b.when(gt(v(r2), f(1)), t -> t.set(alpha, f(0)));
+        double[] tint = under ? UNDER_TINT : new double[] {1, 1, 1};
+        b.write(colour, vec4(vec3(mul(v(light), f(tint[0])), mul(v(light), f(tint[1])), mul(v(light), f(tint[2]))),
+                under ? mul(v(alpha), f(UNDER_ALPHA)) : v(alpha)));
         LocalVar z = b.let("z", f(1));
         b.when(not(gt(v(r2), f(1))), t -> t.set(z, depth.ofViewZ(sub(v(centre), mul(v(radius), v(nz))))));
         b.write(Builtin.FRAG_DEPTH, v(z));

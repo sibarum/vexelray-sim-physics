@@ -17,6 +17,7 @@ import java.util.Random;
 import static dev.supirvast.vastir.build.Body.F32;
 import static dev.supirvast.vastir.build.Body.I32;
 import static dev.supirvast.vastir.build.Body.add;
+import static dev.supirvast.vastir.build.Body.abs;
 import static dev.supirvast.vastir.build.Body.and;
 import static dev.supirvast.vastir.build.Body.clamp;
 import static dev.supirvast.vastir.build.Body.div;
@@ -112,7 +113,8 @@ import static dev.supirvast.vastir.build.Body.v;
  * <h2>Where</h2>
  *
  * After the light ({@link Caustics#words}): {@link #HEADER} words, the first the number of slots as a float, then
- * {@link #SHOWN} words a slot, {@code x, y, z} in nodes and its radius in nodes, the radius zero for an empty slot.
+ * {@link #SHOWN} words a slot, {@code x, y, z} in nodes and its radius in nodes, the radius zero for an empty slot and
+ * negative for one still rising, under the water.
  */
 public final class Bubbles {
 
@@ -139,10 +141,21 @@ public final class Bubbles {
     static final int TRAIT = 1;
 
     /**
-     * The run's parameters: the seconds since the last, a node in metres, the run's count, and what is on, as bits:
-     * {@link #BURST} and {@link #MERGE}, both unless a test holds one still.
+     * The run's parameters: the seconds since the last, a node in metres, the run's count, what is on, as bits
+     * ({@link #BURST} and {@link #MERGE}, both unless a test holds one still); then the air let out of the floor this run
+     * ({@link #release}): where, {@code x, z} in nodes, how many bubbles, and over how wide a disc, in nodes.
      */
-    static final int PARAMS = 4;
+    static final int PARAMS = 8;
+
+    /** The most bubbles a run lets out of the floor. */
+    static final int MOST_RELEASED = 256;
+
+    /**
+     * How likely a bubble is to burst as it reaches the surface, by its cap's area: {@code 1 − e^(−ARRIVE·R²)}, half at the
+     * median radius. The rest float. A bubble's film is thinnest as it first breaks the surface, and a larger cap has more
+     * of it to fail.
+     */
+    static final double ARRIVE = Math.log(2) / (Bubbles.MEDIAN * Bubbles.MEDIAN);
 
     /** The bit that lets floating bubbles burst. */
     static final int BURST = 1;
@@ -389,6 +402,42 @@ public final class Bubbles {
     }
 
     /**
+     * One invocation each for as many bubbles as the run lets out of the floor ({@link Caustics#air}): each a slot round
+     * the ring, its radius the slot's, rising from a radius over the floor at a point strewn over a disc of the run's
+     * spread around the run's {@code x, z}, as from an air stone. Bindings: {@code state} (0), {@code traits} (1), the
+     * ring's {@code counter} (2), {@code bubbleParams} (3).
+     */
+    static Function release(int cap) {
+        Buffer state = new Buffer("state", 0, F32);
+        Buffer traits = new Buffer("traits", 1, F32);
+        Buffer counter = new Buffer("counter", 2, I32);
+        Buffer param = new Buffer("bubbleParams", 3, F32);
+        Body b = new Body();
+        LocalVar c = b.let("c", new Expr.InvocationId());
+        b.when(lt(toFloat(v(c)), load(param, i(6))), t -> {
+            LocalVar run = t.let("run", toInt(load(param, i(2))));
+            LocalVar metres = t.let("metres", load(param, i(1)));
+            // Strewn evenly over the disc: a turn and the square root of a share of its area.
+            LocalVar turn = t.let("turn", mul(f(2 * Math.PI), hash01(t, "turn", add(v(c), i(cap)), v(run))));
+            LocalVar out = t.let("out", mul(load(param, i(7)),
+                    sqrt(hash01(t, "out", add(v(c), i(2 * cap)), v(run)))));
+            LocalVar taken = t.fetchAtomic("taken", AtomicOp.ADD, counter, i(0), i(1));
+            LocalVar slot = t.let("slot", bitAnd(v(taken), i(cap - 1)));
+            LocalVar base = t.let("base", mul(v(slot), i(STATE)));
+            LocalVar size = t.let("size", load(traits, mul(v(slot), i(TRAIT))));
+            t.store(state, v(base), add(load(param, i(4)), mul(v(out), Expr.MathCall.cos(v(turn)))));
+            t.store(state, add(v(base), i(1)), add(f(Flip3.WALL), div(v(size), v(metres))));
+            t.store(state, add(v(base), i(2)), add(load(param, i(5)), mul(v(out), Expr.MathCall.sin(v(turn)))));
+            t.store(state, add(v(base), i(3)), f(RISING));
+            for (int k = 4; k < STATE; k++) {
+                t.store(state, add(v(base), i(k)), f(0));
+            }
+            t.store(state, add(v(base), i(RADIUS)), v(size));
+        });
+        return new Function("bubblesRelease", new Type.FunctionType(Type.VOID, List.of()), b.finish());
+    }
+
+    /**
      * One invocation a slot: a rising bubble carried by the water and its rise, floating once it reaches the surface; a
      * floating one carried by the water under it, held on the surface, older, and gone at its lifetime; and either gone
      * inside the solid. Bindings: {@code smooth} (0), {@code state} (1), {@code traits} (2), {@code bubbleParams} (3),
@@ -429,7 +478,21 @@ public final class Bubbles {
                 u.set(z, add(v(z), mul(flow[2], v(dt))));
                 u.when(not(v(floating)), w -> {
                     w.set(y, add(v(y), mul(add(flow[1], v(rise)), v(dt))));
-                    w.when(not(lt(v(y), v(h))), r -> r.set(kind, f(FLOATING)));
+                    // The solid in the way: the bubble held against it, along its nearest face. Risen into a tilted
+                    // underside and put back square to it, what is left of the rise is a slide up the slope, so air
+                    // under a box gathers, runs to its high edge and gets out.
+                    w.when(gt(load(light, i(hasSolid)), f(0.5)),
+                            q -> outOf(q, "out", Caustics.Box.load(q, light, solidFrom), x, y, z, radius));
+                    LocalVar reached = w.let("reached", height(w, "reached", smooth, v(x), v(z), nx, nz));
+                    w.when(not(lt(v(y), v(reached))), r -> {
+                        r.set(kind, f(FLOATING));
+                        // Arriving, its cap's film may break at once, the more likely the larger it is.
+                        LocalVar arrive = r.let("arrive", sub(f(1), Expr.MathCall.exp(
+                                mul(f(-ARRIVE), mul(v(rm), v(rm))))));
+                        r.when(and(gt(bitAnd(toInt(load(param, i(3))), i(BURST)), i(0)),
+                                lt(hash01(r, "arrival", add(v(s), i(cap)), toInt(load(param, i(2)))), v(arrive))),
+                                q -> q.set(kind, f(EMPTY)));
+                    });
                 });
                 walls(u, x, z, radius, nx, nz);
                 LocalVar top = u.let("top", height(u, "top", smooth, v(x), v(z), nx, nz));
@@ -678,6 +741,41 @@ public final class Bubbles {
         }
     }
 
+    /**
+     * A bubble inside the solid grown by its radius put out of it the least way: along the box's axis it is least deep
+     * on, to a radius outside that face, in the box's frame, then back into the world's. Nothing for one outside.
+     */
+    private static void outOf(Body b, String name, Caustics.Box box, LocalVar x, LocalVar y, LocalVar z,
+                              LocalVar radius) {
+        Expr[] r = box.local(b, name + "l", v(x), v(y), v(z));
+        Expr[] half = box.half();
+        LocalVar[] at = new LocalVar[3];
+        LocalVar[] deep = new LocalVar[3];
+        for (int a = 0; a < 3; a++) {
+            at[a] = b.let(name + "at" + a, r[a]);
+            deep[a] = b.let(name + "deep" + a, sub(add(half[a], v(radius)), abs(v(at[a]))));
+        }
+        Expr inside = and(and(gt(v(deep[0]), f(0)), gt(v(deep[1]), f(0))), gt(v(deep[2]), f(0)));
+        b.when(inside, w -> {
+            LocalVar first = w.let(name + "first", and(not(gt(v(deep[0]), v(deep[1]))), not(gt(v(deep[0]), v(deep[2])))));
+            LocalVar second = w.let(name + "second", and(not(v(first)), not(gt(v(deep[1]), v(deep[2])))));
+            LocalVar third = w.let(name + "third", and(not(v(first)), not(v(second))));
+            LocalVar[] which = {first, second, third};
+            for (int a = 0; a < 3; a++) {
+                final int axis = a;
+                w.when(v(which[a]), q -> {
+                    LocalVar face = q.let(name + "face" + axis, add(half[axis], v(radius)));
+                    q.when(lt(v(at[axis]), f(0)), n -> n.set(face, neg(v(face))));
+                    q.set(at[axis], v(face));
+                });
+            }
+            Expr[] world = box.toWorld(w, name + "w", v(at[0]), v(at[1]), v(at[2]));
+            w.set(x, add(box.cx(), world[0]));
+            w.set(y, add(box.cy(), world[1]));
+            w.set(z, add(box.cz(), world[2]));
+        });
+    }
+
     /** A wall a bubble climbs toward: its name, how far its centre is from the wall, and the way to it. */
     private interface Edge {
         void climb(String name, Expr s, Expr towardX, Expr towardZ);
@@ -805,6 +903,9 @@ public final class Bubbles {
             LocalVar radius = t.let("radius", f(0));
             t.when(gt(load(state, add(v(base), i(3))), f(0.5)),
                     u -> u.set(radius, div(load(state, add(v(base), i(RADIUS))), load(param, i(1)))));
+            // A rising bubble's radius is shown negative: it is under the water, and drawn as seen through it.
+            t.when(and(gt(load(state, add(v(base), i(3))), f(0.5)), lt(load(state, add(v(base), i(3))), f(1.5))),
+                    u -> u.set(radius, neg(v(radius))));
             for (int k = 0; k < 3; k++) {
                 t.store(shown, add(v(to), i(k)), load(state, add(v(base), i(k))));
             }

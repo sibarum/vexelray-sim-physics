@@ -24,6 +24,7 @@ import dev.vexelray.sim.core.gui.Pick;
 import dev.vexelray.sim.fluid.gui.BubbleTechnique;
 import dev.vexelray.sim.fluid.gui.SurfaceTechnique;
 import dev.vexelray.sim.physics.demo.Messages.Act;
+import dev.vexelray.sim.physics.demo.Messages.Air;
 import dev.vexelray.sim.physics.demo.Messages.Clock;
 import dev.vexelray.sim.physics.demo.Messages.Hull;
 import dev.vexelray.sim.physics.demo.Messages.Kick;
@@ -123,6 +124,9 @@ final class Screen implements AutoCloseable {
     private final Button reset;
     private final Button pause;
     private final Sender<Push> pushing;
+    private final Sender<Air> airing;
+    /** The air hold's address in this tree. */
+    private final String airAddress;
     /** Each shove's hold address in this tree, and how many of its holds have begun, as last heard. */
     private final Map<String, Shove> holds = new java.util.HashMap<>();
     private final Map<Shove, Long> starts = new EnumMap<>(Shove.class);
@@ -139,7 +143,8 @@ final class Screen implements AutoCloseable {
     private boolean paused;
 
     Screen(Gui gui, Keymap keys, TitleBar titleBar, Sender<Start> start, Sender<Clock> clock,
-           Sender<Light> light, Sender<Kick> kick, Sender<Push> pushing, Sender<Showing> showing,
+           Sender<Light> light, Sender<Kick> kick, Sender<Push> pushing, Sender<Air> airing,
+           Sender<Showing> showing,
            Sender<Inspector.Values> told, Sender<Press> press) {
         this.gui = gui;
         this.start = start;
@@ -147,6 +152,7 @@ final class Screen implements AutoCloseable {
         this.light = light;
         this.kick = kick;
         this.pushing = pushing;
+        this.airing = airing;
         this.showing = showing;
         this.told = told;
         RigidTechnique.prepare(Shape.BOXES);
@@ -179,6 +185,13 @@ final class Screen implements AutoCloseable {
             starts.put(s, 0L);
             shoveButtons.add(b.node());
         }
+        // And air from the floor under the box, while held: bubbles rising into it, out along its underside, and up.
+        Hold.Ref air = keys.hold("physics.air", "Let air out of the floor under the box", Shortcut.of(Key.B));
+        Button airButton = new Button(gui, "Air").holds(air);
+        airButton.node().width(Length.grow(1f));
+        gui.landmark("shove.air", airButton.node());
+        airAddress = gui.address("physics.air");
+        shoveButtons.add(airButton.node());
         Node shoveRow = gui.row().width(Length.FILL).gap(DemoLook.GAP).children(shoveButtons.toArray(Node[]::new));
         settings = new Inspector(gui).name("settings")
                 .add(new Pick<>("hull", "Box", "Shape", List.of(Hull.values()), h -> h.label))
@@ -211,7 +224,7 @@ final class Screen implements AutoCloseable {
             lines.put(line, node);
             readings[line.ordinal()] = node;
         }
-        lines.get(Line.KEYS).text("Space pause · R let go again · hold ↓ dunk · ↑ toss · ← → push · T twirl · F flip "
+        lines.get(Line.KEYS).text("Space pause · R let go again · hold ↓ dunk · ↑ toss · ← → push · T twirl · F flip · B air "
                 + "· drag to turn · wheel to zoom");
         Node heading = gui.text("Readings").font(DemoLook.UI).textSize(DemoLook.HEADING)
                 .textColor(gui.theme().color(Role.INK));
@@ -278,6 +291,10 @@ final class Screen implements AutoCloseable {
      */
     @Subscribe
     public void held(Hold h) {
+        if (h.address().equals(airAddress)) {
+            airing.send(new Air(h.down()));
+            return;
+        }
         Shove s = holds.get(h.address());
         if (s == null) {
             return;

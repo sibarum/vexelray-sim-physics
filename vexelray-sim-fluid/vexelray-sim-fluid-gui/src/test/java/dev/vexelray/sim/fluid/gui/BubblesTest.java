@@ -312,6 +312,125 @@ class BubblesTest {
         }
     }
 
+    @Test
+    void airFromTheFloorRisesAndFloatsAboveWhereItCameOut() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = water(context, 0);
+             Caustics light = water.caustics(1, 128, 384, CAP)) {
+            run(light, 0);
+            light.bubblePhysics(false, false);                  // none bursting or merging while it is watched
+            light.air(20 * CELL, 20 * CELL, 0.02, 60);
+            for (int k = 0; k < 30; k++) {
+                run(light, STEP);
+            }
+            int made = alive(light.bubbleState());
+            light.air(0, 0, 0, 0);
+            for (int k = 0; k < 150; k++) {
+                run(light, STEP);
+            }
+            float[] now = light.bubbleState();
+            int floating = 0;
+            double farthest = 0;
+            for (int s = 0; s < CAP; s++) {
+                if (now[s * Bubbles.STATE + 3] > 1.5) {
+                    floating++;
+                    farthest = Math.max(farthest, Math.hypot(now[s * Bubbles.STATE] - 20, now[s * Bubbles.STATE + 2] - 20));
+                }
+            }
+            System.out.printf("60 a second for half a second: %d let out; %d floating 2.5 s later, the farthest %.1f cm "
+                    + "from over the stone%n", made, floating, 100 * farthest * CELL);
+            assertEquals(30, made, 1, "as many as the rate lets out");
+            assertEquals(made, floating, "all risen to the surface and floating");
+            assertTrue(farthest * CELL < 0.05, "above where they came out, near enough: " + farthest * CELL);
+        }
+    }
+
+    @Test
+    void aBubbleUnderATiltedBoxSlidesUpItsUndersideAndOut() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = water(context, 0);
+             Caustics light = water.caustics(1, 128, 384, CAP)) {
+            run(light, 0);
+            light.bubblePhysics(false, false);
+            float top = surface(light, 20, 20);
+            double half = 0.06;
+            double tilt = Math.toRadians(15);
+            // Half under, turned about z so its underside rises toward +x.
+            Solid box = new Solid(20 * CELL, top * CELL, 20 * CELL, 0, 0, Math.sin(tilt / 2), Math.cos(tilt / 2),
+                    half, half, half, 0, 0, 0, 0, 0, 0);
+            float[] state = new float[CAP * Bubbles.STATE];
+            put(state, 0, 20, (float) (top - (half + 0.04) / CELL), 20, Bubbles.RISING);
+            light.placeBubbles(state);
+            float[] now = null;
+            double deepest = 0;
+            for (int k = 0; k < 180; k++) {
+                light.run(0, 1, 0, 1, box, CELL, STEP);
+                now = light.bubbleState();
+                deepest = Math.min(deepest, inside(box, now, 0));
+            }
+            double out = (now[0] - 20) * CELL;
+            System.out.printf("radius %.2f mm under a box turned 15°: %s, %.1f cm toward its high side, never more than "
+                    + "%.2f mm into it%n", 1000 * radius(0), now[3] > 1.5 ? "floating" : "still under", 100 * out,
+                    -1000 * deepest);
+            assertEquals(Bubbles.FLOATING, now[3], "out from under it and floating");
+            assertTrue(out > half, "out past its high edge: " + out);
+            assertTrue(deepest > -0.0005, "held against it, not through it: " + deepest);
+        }
+    }
+
+    @Test
+    void bubblesReachingTheSurfaceBurstThereAsTheirSizeSays() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = water(context, 0);
+             Caustics light = water.caustics(1, 128, 384, CAP)) {
+            run(light, 0);
+            light.bubblePhysics(true, false);
+            float[] state = new float[CAP * Bubbles.STATE];
+            int count = 0;
+            for (float x = 3; x < N - 3; x += 1) {
+                for (float z = 3; z < N - 3; z += 1) {
+                    put(state, count++, x, surface(light, x, z) - 0.5f, z, Bubbles.RISING);
+                }
+            }
+            light.placeBubbles(state);
+            double seconds = 0.3;
+            for (int k = 0; k < Math.round(seconds / STEP); k++) {
+                run(light, STEP);
+            }
+            float[] now = light.bubbleState();
+            double expected = 0;
+            for (int s = 0; s < count; s++) {
+                double r = radius(s);
+                expected += Math.exp(-Bubbles.ARRIVE * r * r) * Math.exp(-seconds / Bubbles.lifetime(r));
+            }
+            int left = alive(now);
+            System.out.printf("%d rising to the surface: %d floating after %.1f s, %.0f expected%n", count, left,
+                    seconds, expected);
+            assertEquals(expected, left, 0.06 * count, "as many burst arriving as their sizes say");
+        }
+    }
+
+    /** How far a bubble's centre is outside the solid, in metres, less its radius: under zero is into it. */
+    private static double inside(Solid box, float[] state, int slot) {
+        double x = state[slot * Bubbles.STATE] * CELL - box.x();
+        double y = state[slot * Bubbles.STATE + 1] * CELL - box.y();
+        double z = state[slot * Bubbles.STATE + 2] * CELL - box.z();
+        // Into the box's frame: turned back about z by its angle.
+        double angle = 2 * Math.atan2(box.qz(), box.qw());
+        double lx = x * Math.cos(angle) + y * Math.sin(angle);
+        double ly = -x * Math.sin(angle) + y * Math.cos(angle);
+        double[] out = {Math.max(Math.abs(lx) - box.hx(), 0), Math.max(Math.abs(ly) - box.hy(), 0),
+                Math.max(Math.abs(z) - box.hz(), 0)};
+        double outside = Math.sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+        if (outside == 0) {
+            outside = -Math.min(box.hx() - Math.abs(lx), Math.min(box.hy() - Math.abs(ly), box.hz() - Math.abs(z)));
+        }
+        return outside - radius(slot);
+    }
+
     /** A slot for a test that holds bursting and merging still, so any lasts: the one asked for. */
     private static int longLived(int from) {
         return from;
@@ -381,8 +500,10 @@ class BubblesTest {
     void theTechniquesStagesLower() {
         SurfaceTechnique.Grid grid = new SurfaceTechnique.Grid(N, N, N, 1, Caustics.MAP, CAP);
         BubbleTechnique bubbles = new BubbleTechnique(grid, null, 1.2, 0.05, 60, new double[] {0, 1, 0});
-        assertTrue(bubbles.vertexSpirv().length > 0, "vertex stage");
-        assertTrue(bubbles.fragmentSpirv().length > 0, "fragment stage");
+        for (boolean under : new boolean[] {false, true}) {
+            assertTrue(bubbles.vertexSpirv(under).length > 0, "vertex stage, under " + under);
+            assertTrue(bubbles.fragmentSpirv(under).length > 0, "fragment stage, under " + under);
+        }
     }
 
     // --- the pool -----------------------------------------------------------------------------------------------

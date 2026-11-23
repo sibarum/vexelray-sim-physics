@@ -62,6 +62,14 @@ final class Messages {
      * second squared, and {@code (aox, aoy, aoz)} to its angular velocity, in radians a second squared, in the world's
      * frame. State: only what is held now counts, and nothing held is all zeros.
      */
+    /**
+     * Whether air is let out of the pool's floor under the box, as from an air stone: while a hold is down. State.
+     */
+    static final Topic<Air> AIR_TOPIC = Topic.state(Air.class);
+
+    record Air(boolean on) {
+    }
+
     static final Topic<Push> PUSH_TOPIC = Topic.state(Push.class);
 
     record Push(double au, double av, double aw, double aox, double aoy, double aoz) {

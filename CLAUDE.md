@@ -75,8 +75,8 @@ The processor turns these into compile errors, with good messages; knowing them 
 
 **All three demos are on 0.2** and in the default build: the fluid and the rigid bodies (ported 2026-11-17), and the
 coupled one, a box in water (2026-11-18; `await reading.time exchanges`, `find reading.`, `R` lets it go again,
-`SPACE`, close with `click 1257,16`). Its shoves are holds (2026-11-23): a kick as one begins, then a steady force while held, by `down @shove.dunk` … `up @shove.dunk` (`.toss`, `.left`, `.right`, `.twirl`, `.flip`), or by `keydown`/`keyup` on `DOWN`, `UP`,
-`LEFT`/`RIGHT`, `T`, `F` (a flip); its menus (shape, density, drop, turn; the water's particles and how it holds
+`SPACE`, close with `click 1257,16`). Its shoves are holds (2026-11-23): a kick as one begins, then a steady force while held, by `down @shove.dunk` … `up @shove.dunk` (`.toss`, `.left`, `.right`, `.twirl`, `.flip`, and `.air`, which lets air out of the floor under the box), or by `keydown`/`keyup` on `DOWN`, `UP`,
+`LEFT`/`RIGHT`, `T`, `F` (a flip), `B` (air); its menus (shape, density, drop, turn; the water's particles and how it holds
 together) are not landmarked: pause, `click 1108,<y>` on one (188, 227, 266, 305; 374, 413), `settle`, and the options
 open 30 px below it, 24 px apart. Its times step unevenly, so `await reading.time 0.35 s` can miss to `20.35 s`; wait
 on a prefix that a tenth of a second holds (`0.3`). From the root, once installed:

@@ -19,6 +19,7 @@ import dev.vexelray.sim.physics.CoupledBodies;
 import dev.vexelray.sim.physics.Coupling;
 import dev.vexelray.sim.physics.demo.Messages.Clock;
 import dev.vexelray.sim.physics.demo.Messages.Hull;
+import dev.vexelray.sim.physics.demo.Messages.Air;
 import dev.vexelray.sim.physics.demo.Messages.Kick;
 import dev.vexelray.sim.physics.demo.Messages.Push;
 import dev.vexelray.sim.physics.demo.Messages.Light;
@@ -90,6 +91,10 @@ public final class Physics implements AutoCloseable {
     /** Where the box is let go, aside from the tank's middle, in metres along x and z. */
     private static final double ASIDE_X = 0.07;
     private static final double ASIDE_Z = 0.04;
+    /** The air stone under the box: how far aside of its middle, how wide, in metres, and how many bubbles a second. */
+    private static final double AIR_ASIDE = 0.04;
+    private static final double AIR_SPREAD = 0.03;
+    private static final double AIR_RATE = 80;
     /** How often the water and the box exchange a solid and a load, in seconds. */
     private static final double EXCHANGE = 0.002;
     /** How long the water settles at the start, before the box is let go. */
@@ -133,6 +138,8 @@ public final class Physics implements AutoCloseable {
     private boolean paused;
     /** The shoves held now, added a world step at a time. */
     private Push push = Push.NONE;
+    /** Whether air is let out of the floor under the box. */
+    private boolean air;
     private long period = STEP_NANOS;
     private long anchor = System.nanoTime();
     private long since;
@@ -217,6 +224,12 @@ public final class Physics implements AutoCloseable {
     @Subscribe
     public void push(Push p) {
         push = p;
+    }
+
+    /** Air let out of the floor under the box, or no longer: from the next world step. */
+    @Subscribe
+    public void air(Air a) {
+        air = a.on();
     }
 
     /**
@@ -407,6 +420,8 @@ public final class Physics implements AutoCloseable {
      */
     private void keep(double seconds) {
         Solid s = coupling.solid() != null ? coupling.solid() : box.solid(0);
+        // Under the box, a little to one side of its middle, so what rises into it has somewhere to run.
+        caustics.air(s.x() + AIR_ASIDE, s.z(), AIR_SPREAD, air ? AIR_RATE : 0);
         caustics.run(SUN[0], SUN[1], SUN[2], dispersion, s, cell, seconds);
         long now = System.nanoTime();
         waterKeeper.keep(now);

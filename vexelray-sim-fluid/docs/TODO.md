@@ -50,8 +50,15 @@ cannot be fixed from here at all.
           a real pair's film thins visibly first, and the merged bubble rings as it settles. The burst leaves no droplets.
         - *Overlaps up to about a fourteenth of a pair's reach are left* (`BubblesTest` allows 15%): a small bubble pressed a
           little flat between large ones.
-        - *A rising bubble the box takes in is popped*, so the air trapped under a box, which would gather under it and
-          slip out at its edges, is lost. A floating one is held against the box's side (2026-11-23).
+        - *Air under the box is held against it one bubble at a time* (2026-11-23): a rising bubble the box takes in is put
+          back out along its nearest face, so under a tilted underside it slides up and out at the high edge. Bubbles
+          under it do not push each other there or merge into a pocket of trapped air, and the box does not feel them.
+        - *Bubbles under the water are drawn as if the water were not there* (`BubbleTechnique`'s second pass): straight,
+          not bent by the surface, tinted by one colour whatever the depth (`UNDER_TINT`), and hidden whole when the box
+          is between one and the eye, tested at its centre. The water's march writes its surface's depth, so they cannot
+          be depth-tested; the march tracing them through its refracted rays would be the true picture.
+        - *Some bubbles burst as they reach the surface* (`Bubbles.ARRIVE`, half at the median radius, more for larger),
+          a guess at the film's thinness as it first breaks through; the rest float.
         - *The walls and the box are wetted alike*, at glass's 30° (`Bubbles.CONTACT_ANGLE`), so bubbles climb to both. A
           waxed or plastic box (90° or more) would push them off instead; the angle would be the solid's to say.
         - *How much air is entrained, and how soon bubbles merge, are tunings* (`RATE`, `SLOW`, `BAND`, `MERGE_TIME`), as
