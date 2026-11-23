@@ -119,8 +119,6 @@ public final class BubbleTechnique implements RenderTechnique {
     private GraphicsPipeline pipeline;
     /** The pass for the bubbles rising through the water, drawn without the depth the water's surface wrote. */
     private GraphicsPipeline under;
-    /** The spray's drops ({@link Drops}), tested against the depth as the floating bubbles are. */
-    private GraphicsPipeline drops;
     private DrawCommands commands;
     private Arena arena;
     private MemorySegment push;
@@ -167,9 +165,6 @@ public final class BubbleTechnique implements RenderTechnique {
         under = new GraphicsPipeline(device, ctx.renderPass(), ctx.width(), ctx.height(),
                 vertexSpirv(true), "main", fragmentSpirv(true), "main",
                 ctx.hasDepth() ? config.withDepth(GraphicsPipeline.Config.Depth.NONE) : config);
-        drops = new GraphicsPipeline(device, ctx.renderPass(), ctx.width(), ctx.height(),
-                dropVertexSpirv(), "main", dropFragmentSpirv(), "main",
-                ctx.hasDepth() ? config.withDepth(GraphicsPipeline.Config.Depth.TEST_ONLY) : config);
         commands = new DrawCommands(device);
         arena = Arena.ofConfined();
         push = arena.allocate(PUSH_BYTES, Float.BYTES);
@@ -183,12 +178,12 @@ public final class BubbleTechnique implements RenderTechnique {
         float[] words = {(float) eye.x(), (float) eye.y(), (float) eye.z(), (float) eye.yaw(), (float) eye.pitch(),
                 (float) aspect, (float) focalLength, (float) s[0], (float) s[1], (float) s[2], 0, 0};
         MemorySegment.copy(words, 0, push, ValueLayout.JAVA_FLOAT, 0, PUSH_FLOATS);
-        for (GraphicsPipeline pass : new GraphicsPipeline[] {under, drops, pipeline}) {
+        for (GraphicsPipeline pass : new GraphicsPipeline[] {under, pipeline}) {
             commands.bindPipeline(frame.commandBuffer(), pass);
             commands.bindDescriptorSet(frame.commandBuffer(), pass, bindingSet(), frame.bindings());
             commands.push(frame.commandBuffer(), pass, Vk.SHADER_STAGE_VERTEX_BIT | Vk.SHADER_STAGE_FRAGMENT_BIT, push,
                     PUSH_BYTES);
-            commands.draw(frame.commandBuffer(), 6 * (pass == drops ? Drops.CAP : grid.bubbles()));
+            commands.draw(frame.commandBuffer(), 6 * grid.bubbles());
         }
     }
 
@@ -197,7 +192,6 @@ public final class BubbleTechnique implements RenderTechnique {
         if (pipeline != null) {
             pipeline.close();
             under.close();
-            drops.close();
             commands.close();
             arena.close();
             pipeline = null;
@@ -321,171 +315,6 @@ public final class BubbleTechnique implements RenderTechnique {
         Function main = new Function("main", new Type.FunctionType(Type.VOID, List.of()), b.finish());
         return new CoreToSpirv().lower(new CoreModule().addEntryPoint(EntryPoint.of(main, ShaderStage.VERTEX)))
                 .toByteArray();
-    }
-
-    /**
-     * How long a drop is streaked over, in seconds: an eye's or a camera's exposure, a little under a frame, so a drop
-     * flying a few metres a second shows as the short streak it would, not a dot hopping centimetres a frame.
-     */
-    static final double SHUTTER = 1.0 / 120;
-
-    /**
-     * How far a ball of water bends what is seen through it, as a share of where in its disc: a drop is a strong lens
-     * that turns the view behind it upside down, the sky at its foot and the pool or ground at its crown.
-     */
-    private static final double LENS = 1.2;
-
-    /** What a drop shows looking down through it: the pool's water, in linear light. */
-    private static final double[] BELOW = {0.12, 0.30, 0.38};
-
-    /** How much of what is behind a drop it hides: most, as a lens shows its own picture; less when streaked. */
-    private static final double DROP_ALPHA = 0.9;
-
-    /** The varying the drop's vertices add: its streak's half length in radii, and the streak's direction. */
-    private static final int STREAK_LOCATION = 1;
-
-    /**
-     * The vertex stage of the spray's drops ({@link Drops}): each a ball at its own radius, its quad stretched along its
-     * motion across the view by {@link #SHUTTER} of it. A slot of radius zero is folded away.
-     */
-    byte[] dropVertexSpirv() {
-        PushConstants camera = block();
-        Buffer feed = new Buffer(GRID, 0, F32);
-        int offset = Caustics.words(grid.nx(), grid.ny(), grid.nz(), grid.light())
-                + Bubbles.words(grid.bubbles(), grid.nx() * grid.nz());
-        ClipCurve depth = new ClipCurve(near, far);
-        Body b = new Body();
-        LocalVar index = b.let("index", new Expr.BuiltinRead(Builtin.VERTEX_INDEX));
-        LocalVar drop = b.let("drop", div(v(index), i(6)));
-        LocalVar corner = b.let("corner", mod(v(index), i(6)));
-        LocalVar cx = b.let("cx", f(-1));
-        LocalVar cy = b.let("cy", f(-1));
-        b.when(or(or(eq(v(corner), i(1)), eq(v(corner), i(2))), eq(v(corner), i(4))), t -> t.set(cx, f(1)));
-        b.when(or(or(eq(v(corner), i(2)), eq(v(corner), i(4))), eq(v(corner), i(5))), t -> t.set(cy, f(1)));
-        LocalVar base = b.let("base", add(i(offset + Drops.HEADER), mul(v(drop), i(Drops.SHOWN))));
-        LocalVar radius = b.let("radius", mul(load(feed, add(v(base), i(Drops.RADIUS))), f(cell)));
-        int[] nodes = {grid.nx(), grid.ny(), grid.nz()};
-        Expr[] world = new Expr[3];
-        Expr[] motion = new Expr[3];
-        for (int k = 0; k < 3; k++) {
-            world[k] = sub(mul(sub(load(feed, add(v(base), i(k))), f((nodes[k] - 1) / 2.0)), f(cell)), pushed(camera, k));
-            motion[k] = mul(load(feed, add(v(base), i(4 + k))), f(cell * SHUTTER));
-        }
-        Expr[] at = toView(b, "at", camera, world);
-        Expr[] moved = toView(b, "moved", camera, motion);
-        // The streak across the view: its length, and its direction, or across if it hardly moves.
-        LocalVar streak = b.let("streak", sqrt(add(mul(moved[0], moved[0]), mul(moved[1], moved[1]))));
-        LocalVar ux = b.let("ux", f(1));
-        LocalVar uy = b.let("uy", f(0));
-        b.when(gt(v(streak), f(1e-7)), t -> {
-            t.set(ux, div(moved[0], v(streak)));
-            t.set(uy, div(moved[1], v(streak)));
-        });
-        LocalVar half = b.let("half", mul(f(0.5), v(streak)));
-        LocalVar reach = b.let("reach", add(v(radius), v(half)));
-        // Along the streak by the corner's x, across it by its y.
-        LocalVar px = b.let("px", add(at[0], sub(mul(mul(v(cx), v(reach)), v(ux)), mul(mul(v(cy), v(radius)), v(uy)))));
-        LocalVar py = b.let("py", add(at[1], add(mul(mul(v(cx), v(reach)), v(uy)), mul(mul(v(cy), v(radius)), v(ux)))));
-        LocalVar qz = b.let("qz", sub(at[2], v(radius)));
-        LocalVar clip = b.let("clip", new Expr.VectorConstruct(VEC4, List.of(
-                div(mul(pushed(camera, 6), v(px)), pushed(camera, 5)),
-                neg(mul(pushed(camera, 6), v(py))),
-                depth.clipZ(v(qz)),
-                v(qz))));
-        b.when(or(not(gt(v(radius), f(0))), not(gt(v(qz), f(near)))),
-                t -> t.set(clip, new Expr.VectorConstruct(VEC4, List.of(f(-4), f(-4), f(0.5), f(1)))));
-        b.write(Builtin.POSITION, v(clip));
-        LocalVar radii = b.let("radii", div(v(half), max(v(radius), f(1e-9))));
-        b.write(InterfaceVar.output("vDisc", DISC_LOCATION, VEC4),
-                vec4(vec3(mul(v(cx), add(f(1), v(radii))), v(cy), at[2]), v(radius)));
-        b.write(InterfaceVar.output("vStreak", STREAK_LOCATION, VEC4), vec4(vec3(v(radii), v(ux), v(uy)), f(0)));
-        Function main = new Function("main", new Type.FunctionType(Type.VOID, List.of()), b.finish());
-        return new CoreToSpirv().lower(new CoreModule().addEntryPoint(EntryPoint.of(main, ShaderStage.VERTEX)))
-                .toByteArray();
-    }
-
-    /**
-     * The fragment stage of a drop: the capsule its streak sweeps, its normal the ball's at the nearest point of the
-     * streak's spine. What it shows is the sky through it upside down ({@link #LENS}), the pool where that looks down,
-     * the sky in its rim by Fresnel, and the sun's glint; fainter the longer its streak, as its light is spread along it.
-     */
-    byte[] dropFragmentSpirv() {
-        PushConstants camera = block();
-        ClipCurve depth = new ClipCurve(near, far);
-        InterfaceVar disc = InterfaceVar.input("vDisc", DISC_LOCATION, VEC4);
-        InterfaceVar streak = InterfaceVar.input("vStreak", STREAK_LOCATION, VEC4);
-        InterfaceVar colour = InterfaceVar.output("fragColor", 0, VEC4);
-        Body b = new Body();
-        LocalVar along = b.let("along", component(input(disc), 0));
-        LocalVar across = b.let("across", component(input(disc), 1));
-        LocalVar centre = b.let("centre", component(input(disc), 2));
-        LocalVar radius = b.let("radius", component(input(disc), 3));
-        LocalVar radii = b.let("radii", component(input(streak), 0));
-        LocalVar ux = b.let("ux", component(input(streak), 1));
-        LocalVar uy = b.let("uy", component(input(streak), 2));
-        // Off the spine, in radii: the ball there.
-        LocalVar q = b.let("q", mul(Expr.MathCall.sign(v(along)), max(sub(abs(v(along)), v(radii)), f(0))));
-        LocalVar r2 = b.let("r2", add(mul(v(q), v(q)), mul(v(across), v(across))));
-        LocalVar nz = b.let("nz", sqrt(max(sub(f(1), v(r2)), f(0))));
-        LocalVar dx = b.let("dx", sub(mul(v(q), v(ux)), mul(v(across), v(uy))));
-        LocalVar dy = b.let("dy", add(mul(v(q), v(uy)), mul(v(across), v(ux))));
-        // The world's up, in the eye's frame.
-        LocalVar upY = b.let("upY", Expr.MathCall.cos(pushed(camera, 4)));
-        LocalVar upZ = b.let("upZ", neg(Expr.MathCall.sin(pushed(camera, 4))));
-        // Reflected: (2nz·dx, 2nz·dy, 1 − 2nz²), as a bubble's; through it, bent across and turned over.
-        Expr[] mirror = {mul(mul(f(2), v(nz)), v(dx)), mul(mul(f(2), v(nz)), v(dy)),
-                sub(f(1), mul(f(2), mul(v(nz), v(nz))))};
-        Expr[] through = unit(b, "through", mul(f(-LENS), v(dx)), mul(f(-LENS), v(dy)), f(1));
-        Expr[] sky = backdrop(b, "sky", add(mul(mirror[1], v(upY)), mul(mirror[2], v(upZ))), WaterShading.HORIZON);
-        Expr[] seen = backdrop(b, "seen", add(mul(through[1], v(upY)), mul(through[2], v(upZ))), BELOW);
-        LocalVar fresnel = b.let("fresnel", add(f(0.02), mul(f(0.98),
-                Expr.MathCall.pow(sub(f(1), v(nz)), f(5)))));
-        LocalVar sun = b.let("sun", max(add(add(mul(mirror[0], pushed(camera, 7)), mul(mirror[1], pushed(camera, 8))),
-                mul(mirror[2], pushed(camera, 9))), f(0)));
-        LocalVar glint = b.let("glint", mul(f(3), Expr.MathCall.pow(v(sun), f(120))));
-        Expr[] rgb = new Expr[3];
-        for (int k = 0; k < 3; k++) {
-            Expr linear = add(add(mul(sub(f(1), v(fresnel)), seen[k]), mul(v(fresnel), sky[k])), v(glint));
-            rgb[k] = Expr.MathCall.pow(min(max(linear, f(0)), f(1)), f(1 / 2.2));
-        }
-        LocalVar alpha = b.let("alpha", div(f(DROP_ALPHA), add(f(1), v(radii))));
-        b.when(gt(v(r2), f(1)), t -> t.set(alpha, f(0)));
-        b.write(colour, vec4(vec3(rgb[0], rgb[1], rgb[2]), v(alpha)));
-        LocalVar z = b.let("z", f(1));
-        b.when(not(gt(v(r2), f(1))), t -> t.set(z, depth.ofViewZ(sub(v(centre), mul(v(radius), v(nz))))));
-        b.write(Builtin.FRAG_DEPTH, v(z));
-        Function main = new Function("main", new Type.FunctionType(Type.VOID, List.of()), b.finish());
-        return new CoreToSpirv().lower(new CoreModule().addEntryPoint(EntryPoint.of(main, ShaderStage.FRAGMENT)))
-                .toByteArray();
-    }
-
-    /**
-     * What lies along a direction whose height is {@code up} (its share along the world's up): the sky from horizon to
-     * zenith above, as the water reflects it ({@link WaterShading}), and {@code below} under the horizon. Linear light.
-     */
-    private static Expr[] backdrop(Body b, String name, Expr up, double[] below) {
-        LocalVar height = b.let(name + "up", up);
-        LocalVar high = b.let(name + "high", min(max(div(v(height), f(0.7)), f(0)), f(1)));
-        LocalVar over = b.let(name + "over", min(max(div(add(v(height), f(0.08)), f(0.1)), f(0)), f(1)));
-        Expr[] out = new Expr[3];
-        for (int k = 0; k < 3; k++) {
-            Expr sky = mix(f(WaterShading.HORIZON[k]), f(WaterShading.ZENITH[k]), v(high));
-            out[k] = v(b.let(name + k, mix(f(below[k]), sky, v(over))));
-        }
-        return out;
-    }
-
-    /** A world offset from the eye in the eye's frame: {@code x} right, {@code y} up, {@code z} forward. */
-    private static Expr[] toView(Body b, String name, PushConstants camera, Expr[] r) {
-        LocalVar cyaw = b.let(name + "cyaw", Expr.MathCall.cos(pushed(camera, 3)));
-        LocalVar syaw = b.let(name + "syaw", Expr.MathCall.sin(pushed(camera, 3)));
-        LocalVar cpitch = b.let(name + "cpitch", Expr.MathCall.cos(pushed(camera, 4)));
-        LocalVar spitch = b.let(name + "spitch", Expr.MathCall.sin(pushed(camera, 4)));
-        LocalVar ax = b.let(name + "x", sub(mul(r[0], v(cyaw)), mul(r[2], v(syaw))));
-        LocalVar az = b.let(name + "az", add(mul(r[0], v(syaw)), mul(r[2], v(cyaw))));
-        LocalVar vy = b.let(name + "y", add(mul(r[1], v(cpitch)), mul(v(az), v(spitch))));
-        LocalVar vz = b.let(name + "z", sub(mul(v(az), v(cpitch)), mul(r[1], v(spitch))));
-        return new Expr[] {v(ax), v(vy), v(vz)};
     }
 
     /** Water's index, for the sight line into it: the march's ({@link WaterShading}). */
@@ -702,7 +531,7 @@ public final class BubbleTechnique implements RenderTechnique {
      * down and the march writes its depth by: {@code a − b/z} for a planar view depth {@code z}, and its clip-space
      * {@code a·z − b}, which the hardware's divide by {@code w = z} turns into it.
      */
-    private record ClipCurve(double near, double far) {
+    record ClipCurve(double near, double far) {
         double a() {
             return far / (far - near);
         }

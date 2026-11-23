@@ -154,8 +154,8 @@ public final class Caustics implements AutoCloseable {
     private final ResidentBuffer next;
     private final ResidentBuffer contacts;
     private final ResidentBuffer choice;
-    /** The drops' count, a step: none without bubbles. */
-    private final ResidentBuffer dropCount;
+    /** The spray's sums a step, as fixed-point integers (Spray#splat): none without bubbles. */
+    private final ResidentBuffer spraySums;
     private final DispatchSequence emptied;
     private final DispatchSequence sequence;
     private Completion last;
@@ -317,21 +317,23 @@ public final class Caustics implements AutoCloseable {
             steps.dispatch(choose, List.of(state, contacts, choice, bubbleParams), cap)
                     .dispatch(merge, List.of(state, choice), cap);
             steps.dispatch(publish, List.of(state, traits, bubbleParams, shown, smooth), Math.max(cap, columns));
-            // The spray: the particles thrown clear of the water, listed after the bubbles to be drawn as drops.
-            int drops = words(nx, ny, nz, map) + Bubbles.words(cap, columns);
-            dropCount = accelerator.allocate(I32, 1);
-            KernelHandle clearDrops = register(Drops.clear(drops), List.of(column("shown", 0, F32, words()),
-                    column("count", 1, I32, 1)));
-            List<KernelColumn> collectColumns = new ArrayList<>(List.of(column("blurred", 0, F32, nx * ny * nz),
-                    column("shown", 1, F32, words()), column("count", 2, I32, 1)));
+            // The spray: the particles thrown clear of the water, gathered onto the grid after the bubbles as a fog.
+            int fog = words(nx, ny, nz, map) + Bubbles.words(cap, columns);
+            spraySums = accelerator.allocate(I32, Spray.CHANNELS * nodes + 1);
+            spraySums.write(new int[Spray.CHANNELS * nodes + 1]);
+            List<KernelColumn> splatColumns = new ArrayList<>(List.of(column("blurred", 0, F32, nodes),
+                    column("sums", 1, I32, Spray.CHANNELS * nodes + 1),
+                    column("bubbleParams", 2, F32, Bubbles.PARAMS)));
             for (int k = 0; k < Bubbles.PARTICLE.length; k++) {
-                collectColumns.add(column(Bubbles.PARTICLE[k], 3 + k, F32, particles));
+                splatColumns.add(column(Bubbles.PARTICLE[k], 3 + k, F32, particles));
             }
-            KernelHandle collect = register(Drops.collect(nx, ny, nz, particles, restMass, drops), collectColumns);
-            List<ResidentBuffer> collectBuffers = new ArrayList<>(List.of(blurred, shown, dropCount));
-            collectBuffers.addAll(bubbles.particleBuffers());
-            steps.dispatch(clearDrops, List.of(shown, dropCount), Drops.CAP)
-                    .dispatch(collect, collectBuffers, particles);
+            KernelHandle splat = register(Spray.splat(nx, ny, nz, particles, restMass), splatColumns);
+            KernelHandle resolveSpray = register(Spray.resolve(nodes, fog), List.of(
+                    column("sums", 0, I32, Spray.CHANNELS * nodes + 1), column("shown", 1, F32, words())));
+            List<ResidentBuffer> splatBuffers = new ArrayList<>(List.of(blurred, spraySums, bubbleParams));
+            splatBuffers.addAll(bubbles.particleBuffers());
+            steps.dispatch(splat, splatBuffers, particles)
+                    .dispatch(resolveSpray, List.of(spraySums, shown), Spray.CHANNELS * nodes + 1);
             KernelHandle empty = register(Bubbles.empty(cap * Bubbles.STATE),
                     List.of(column("state", 0, F32, cap * Bubbles.STATE)));
             KernelHandle clearCounter = register(clearKernel(), List.of(column("count", 0, I32, 1)));
@@ -349,7 +351,7 @@ public final class Caustics implements AutoCloseable {
             next = null;
             contacts = null;
             choice = null;
-            dropCount = null;
+            spraySums = null;
             emptied = null;
         }
         sequence = steps
@@ -384,7 +386,8 @@ public final class Caustics implements AutoCloseable {
 
     /** The words this keeps a step in. */
     public int words() {
-        return words(nx, ny, nz, map) + (bubbles != null ? Bubbles.words(bubbles.cap(), nx * nz) + Drops.words() : 0);
+        return words(nx, ny, nz, map)
+                + (bubbles != null ? Bubbles.words(bubbles.cap(), nx * nz) + Spray.words(nx * ny * nz) : 0);
     }
 
     /** Texels along a side of the floor's map. */
@@ -550,14 +553,17 @@ public final class Caustics implements AutoCloseable {
         return out;
     }
 
-    /** The drops the last run listed, {@link Drops#SHOWN} words each, {@link Drops#CAP} of them: a readback, for tests. */
-    float[] shownDrops() {
+    /**
+     * The spray as the last run left it: the number of particles that were spray, then {@link Spray#CHANNELS} words a
+     * node. A readback, for tests.
+     */
+    float[] shownSpray() {
         if (last != null) {
             last.await();
         }
         int[] words = shown.read();
-        int offset = words(nx, ny, nz, map) + Bubbles.words(bubbles.cap(), nx * nz) + Drops.HEADER;
-        float[] out = new float[Drops.SHOWN * Drops.CAP];
+        int offset = words(nx, ny, nz, map) + Bubbles.words(bubbles.cap(), nx * nz);
+        float[] out = new float[Spray.words(nx * ny * nz)];
         for (int k = 0; k < out.length; k++) {
             out[k] = Float.intBitsToFloat(words[offset + k]);
         }
@@ -613,7 +619,7 @@ public final class Caustics implements AutoCloseable {
             buffer.close();
         }
         for (ResidentBuffer buffer : java.util.Arrays.asList(counter, state, traits, bubbleParams, heads, next, choice,
-                contacts)) {
+                contacts, spraySums)) {
             if (buffer != null) {
                 buffer.close();
             }
