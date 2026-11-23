@@ -258,6 +258,8 @@ public final class Caustics implements AutoCloseable {
                     column("bubbleParams", 4, F32, Bubbles.PARAMS));
             KernelHandle pull = register(Bubbles.interact(nx, nz, cap, true), pairColumns);
             KernelHandle separate = register(Bubbles.interact(nx, nz, cap, false), pairColumns);
+            KernelHandle contactThere = register(Bubbles.contact(nx, nz, cap, 5, 7), pairColumns);
+            KernelHandle contactBack = register(Bubbles.contact(nx, nz, cap, 7, 5), pairColumns);
             KernelHandle apply = register(Bubbles.apply(nx, nz, cap), List.of(
                     column("smooth", 0, F32, columns), column("state", 1, F32, cap * Bubbles.STATE),
                     column("traits", 2, F32, cap * Bubbles.TRAIT), column("bubbleParams", 3, F32, Bubbles.PARAMS)));
@@ -274,8 +276,12 @@ public final class Caustics implements AutoCloseable {
             for (int pass = 0; pass < Bubbles.SUBSTEPS; pass++) {
                 steps.dispatch(clearHeads, List.of(heads), columns)
                         .dispatch(insert, List.of(state, heads, next), cap)
-                        .dispatch(pull, List.of(state, heads, next, traits, bubbleParams), cap)
-                        .dispatch(apply, List.of(smooth, state, traits, bubbleParams), cap);
+                        .dispatch(pull, List.of(state, heads, next, traits, bubbleParams), cap);
+                for (int again = 0; again < Bubbles.CONTACTS; again++) {
+                    steps.dispatch(again % 2 == 0 ? contactThere : contactBack,
+                            List.of(state, heads, next, traits, bubbleParams), cap);
+                }
+                steps.dispatch(apply, List.of(smooth, state, traits, bubbleParams), cap);
                 for (int again = 0; again < Bubbles.SEPARATIONS; again++) {
                     steps.dispatch(separate, List.of(state, heads, next, traits, bubbleParams), cap)
                             .dispatch(apply, List.of(smooth, state, traits, bubbleParams), cap);

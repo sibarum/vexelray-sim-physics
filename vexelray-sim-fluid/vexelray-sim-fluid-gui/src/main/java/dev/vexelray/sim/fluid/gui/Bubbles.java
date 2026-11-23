@@ -86,8 +86,10 @@ import static dev.supirvast.vastir.build.Body.v;
  * and Nagayama for the linearised meniscus). It goes as the cube of each radius, so a large pair draws far harder than a
  * small one: the large gather at a raft's middle and the small are left at its rim, which is the sorting rafts of mixed
  * bubbles show. The pull is resisted by the water's drag, {@code 6πμR}, and with no inertia worth keeping a bubble moves
- * at the speed that balances them. Touching bubbles are pushed apart until they only touch, so they pack. Both are
- * worked in {@link #SUBSTEPS} passes a step, among the bubbles a node's cell or one beside it holds: past a node, two
+ * at the speed that balances them. Touching bubbles cannot close: the contacts are solved at the speed's level
+ * ({@link #contact}), each push equal and opposite and each bubble giving way inversely to its drag, so a large bubble
+ * pulled in shoves small ones aside, a clump rearranges, and it sorts, slowly, as the pull says it should. All of it is
+ * worked in {@link #SUBSTEPS} rounds a step, among the bubbles a node's cell or one beside it holds: past a node, two
  * centimetres, eight capillary lengths, the pull is nothing.
  *
  * <h2>Bursting</h2>
@@ -112,8 +114,11 @@ public final class Bubbles {
     /** The words a bubble takes where it is shown: where, in nodes, and its radius in nodes. */
     static final int SHOWN = 4;
 
-    /** The words a bubble's state takes: {@code x, y, z} in nodes, its kind, its age on the surface, a move, spare. */
-    static final int STATE = 8;
+    /**
+     * The words a bubble's state takes: {@code x, y, z} in nodes, its kind, its age on the surface, its move this pass in
+     * nodes (5, 6), and the same again for the contacts' passes to write while they read the first (7, 8), spare.
+     */
+    static final int STATE = 10;
 
     /** The words a slot's traits take: radius in metres, rise in metres a second, lifetime in seconds, meniscus. */
     static final int TRAIT = 4;
@@ -161,12 +166,17 @@ public final class Bubbles {
     static final double BAND = 0.02;
     static final double OVER = 0.005;
 
-    /**
-     * The furthest the pull moves a floating bubble in a pass, in metres: about 5 cm/s at four passes a step. Held,
-     * because the contact can only push back a large bubble pulled into a small one by the small one's share, and an
-     * unheld pull from a large pair crushes what is between them.
-     */
-    static final double STRIDE = 0.0002;
+    /** The furthest the pull moves a floating bubble in a pass, as a share of its radius: held, so it never overshoots. */
+    static final double STRIDE = 0.25;
+
+    /** How near, as a share of their radii, two bubbles are to count as touching, so neither moves into the other. */
+    static final double TOUCH = 0.02;
+
+    /** The contacts' passes a pull, an even number so the last writes the moves where they are applied. */
+    static final int CONTACTS = 16;
+
+    /** How much of what it should give way by a bubble gives in a contacts' pass: under one, as it may have several. */
+    static final double RELAX = 0.5;
 
     private Bubbles() {
     }
@@ -397,12 +407,16 @@ public final class Bubbles {
 
     /**
      * One invocation a slot: for a floating bubble, its move from every floating bubble in its cell and the eight
-     * around it. Pulling, the capillary pull of each it does not touch, at the speed the water's drag lets it, closing at
-     * most half the gap to each, and held to {@link #STRIDE} in all. Separating, every overlap pushed
-     * out, each of the two giving way inversely to its drag: the contact, which holds whatever the pull, as a
-     * constraint. Written beside its state, so every bubble
-     * reads where the others were. Bindings: {@code state} (0), {@code heads} (1), {@code next} (2), {@code traits} (3),
-     * {@code bubbleParams} (4).
+     * around it, written beside its state, so every bubble reads where the others were.
+     *
+     * <p>Pulling: the capillary pull of each it does not touch, at the speed the water's drag lets it, closing at most
+     * half the gap to each, and held to {@link #STRIDE} of its radius in all. The contacts then take what of it they
+     * must ({@link #contact}).
+     *
+     * <p>Separating: every overlap the moves left pushed out, half by each: what the contacts' passes did not quite
+     * settle, cleaned up where they are.
+     *
+     * <p>Bindings: {@code state} (0), {@code heads} (1), {@code next} (2), {@code traits} (3), {@code bubbleParams} (4).
      */
     static Function interact(int nx, int nz, int cap, boolean pulling) {
         Buffer state = new Buffer("state", 0, F32);
@@ -423,73 +437,148 @@ public final class Bubbles {
                 LocalVar qi = u.let("qi", load(traits, add(mul(v(s), i(TRAIT)), i(3))));
                 // Metres a second for each newton: a sphere's drag in water, 6πμR.
                 LocalVar mobility = u.let("mobility", div(f(1), mul(f(6 * Math.PI * MU), v(ri))));
-                LocalVar pullX = u.let("pullX", f(0));
-                LocalVar pullZ = u.let("pullZ", f(0));
-                LocalVar pushX = u.let("pushX", f(0));
-                LocalVar pushZ = u.let("pushZ", f(0));
-
-                LocalVar col = u.let("col", floor(clamp(v(x), f(0), f(nx - 1.001))));
-                LocalVar row = u.let("row", floor(clamp(v(z), f(0), f(nz - 1.001))));
-                for (int dz = -1; dz <= 1; dz++) {
-                    for (int dx = -1; dx <= 1; dx++) {
-                        String n = "n" + (dx + 1) + (dz + 1);
-                        Expr cx = add(v(col), f(dx));
-                        Expr cz = add(v(row), f(dz));
-                        Expr within = and(and(not(lt(cx, f(0))), lt(cx, f(nx))), and(not(lt(cz, f(0))), lt(cz, f(nz))));
-                        u.when(within, w -> {
-                            LocalVar j = w.let(n + "j", load(heads, toInt(add(mul(cz, f(nx)), cx))));
-                            w.loop(gt(v(j), i(0)), l -> {
-                                LocalVar other = l.let(n + "o", sub(v(j), i(1)));
-                                LocalVar ob = l.let(n + "ob", mul(v(other), i(STATE)));
-                                l.when(not(eq(v(other), v(s))), o -> {
-                                    LocalVar ddx = o.let(n + "dx", mul(sub(load(state, v(ob)), v(x)), v(metres)));
-                                    LocalVar ddz = o.let(n + "dz",
-                                            mul(sub(load(state, add(v(ob), i(2))), v(z)), v(metres)));
-                                    LocalVar d = o.let(n + "d",
-                                            add(sqrt(add(mul(v(ddx), v(ddx)), mul(v(ddz), v(ddz)))), f(1e-7)));
-                                    LocalVar rj = o.let(n + "rj", load(traits, mul(v(other), i(TRAIT))));
-                                    LocalVar qj = o.let(n + "qj", load(traits, add(mul(v(other), i(TRAIT)), i(3))));
-                                    // F = 2πσ q₁q₂ K₁(d/ℓc)/ℓc, with K₁(x) ≈ e^−x √(1 + πx/2) / x.
-                                    LocalVar kx = o.let(n + "kx", div(v(d), f(CAPILLARY)));
-                                    LocalVar k1 = o.let(n + "k1", div(mul(Expr.MathCall.exp(neg(v(kx))),
-                                            sqrt(add(f(1), mul(f(Math.PI / 2), v(kx))))), v(kx)));
-                                    LocalVar force = o.let(n + "f", div(mul(mul(f(2 * Math.PI * SIGMA),
-                                            mul(v(qi), v(qj))), v(k1)), f(CAPILLARY)));
-                                    // Apart, the pull, closing at most half the gap this pass, so a pair meets and
-                                    // stops; touching, the contact carries it, and only the overlap is pushed out.
-                                    LocalVar gap = o.let(n + "gap", sub(v(d), add(v(ri), v(rj))));
-                                    if (pulling) {
-                                        o.when(gt(v(gap), f(0)), p -> {
-                                            LocalVar step = p.let(n + "step", min(
-                                                    mul(mul(v(force), v(mobility)), v(dt)), mul(f(0.5), v(gap))));
-                                            p.set(pullX, add(v(pullX), div(mul(v(step), v(ddx)), v(d))));
-                                            p.set(pullZ, add(v(pullZ), div(mul(v(step), v(ddz)), v(d))));
-                                        });
-                                    } else {
-                                        o.when(lt(v(gap), f(0)), p -> {
-                                            // The push between them is equal and opposite, so each gives way as
-                                            // the water lets it, inversely to its drag: this one by rj / (ri + rj).
-                                            LocalVar share = p.let(n + "share", div(v(rj), add(v(ri), v(rj))));
-                                            p.set(pushX, add(v(pushX), div(mul(mul(v(share), v(gap)), v(ddx)), v(d))));
-                                            p.set(pushZ, add(v(pushZ), div(mul(mul(v(share), v(gap)), v(ddz)), v(d))));
-                                        });
-                                    }
-                                });
-                                l.set(j, load(next, v(other)));
-                            });
+                LocalVar moveX = u.let("moveX", f(0));
+                LocalVar moveZ = u.let("moveZ", f(0));
+                Neighbours around = new Neighbours(state, heads, next, traits, s, x, z, metres, nx, nz);
+                if (pulling) {
+                    around.each(u, "p", (o, n, ddx, ddz, d, rj, other) -> {
+                        LocalVar qj = o.let(n + "qj", load(traits, add(mul(other, i(TRAIT)), i(3))));
+                        // F = 2πσ q₁q₂ K₁(d/ℓc)/ℓc, with K₁(x) ≈ e^−x √(1 + πx/2) / x.
+                        LocalVar kx = o.let(n + "kx", div(d, f(CAPILLARY)));
+                        LocalVar k1 = o.let(n + "k1", div(mul(Expr.MathCall.exp(neg(v(kx))),
+                                sqrt(add(f(1), mul(f(Math.PI / 2), v(kx))))), v(kx)));
+                        LocalVar force = o.let(n + "f", div(mul(mul(f(2 * Math.PI * SIGMA),
+                                mul(v(qi), v(qj))), v(k1)), f(CAPILLARY)));
+                        LocalVar gap = o.let(n + "gap", sub(d, add(v(ri), rj)));
+                        o.when(gt(v(gap), f(0)), p -> {
+                            LocalVar step = p.let(n + "step", min(
+                                    mul(mul(v(force), v(mobility)), v(dt)), mul(f(0.5), v(gap))));
+                            p.set(moveX, add(v(moveX), div(mul(v(step), ddx), d)));
+                            p.set(moveZ, add(v(moveZ), div(mul(v(step), ddz), d)));
                         });
-                    }
+                    });
+                    LocalVar held = u.let("held", hold(u, "pull", moveX, moveZ, mul(f(STRIDE), v(ri))));
+                    u.set(moveX, mul(v(moveX), v(held)));
+                    u.set(moveZ, mul(v(moveZ), v(held)));
+                } else {
+                    around.each(u, "s", (o, n, ddx, ddz, d, rj, other) -> {
+                        LocalVar gap = o.let(n + "gap", sub(d, add(v(ri), rj)));
+                        o.when(lt(v(gap), f(0)), p -> {
+                            // What overlap the contacts' passes leave is numerical, and split evenly, which a small
+                            // bubble wedged between large ones settles in a pass or two; the physics is theirs.
+                            LocalVar share = p.let(n + "share", f(0.5));
+                            p.set(moveX, add(v(moveX), div(mul(mul(v(share), v(gap)), ddx), d)));
+                            p.set(moveZ, add(v(moveZ), div(mul(mul(v(share), v(gap)), ddz), d)));
+                        });
+                    });
+                    LocalVar held = u.let("held", hold(u, "push", moveX, moveZ, v(ri)));
+                    u.set(moveX, mul(v(moveX), v(held)));
+                    u.set(moveZ, mul(v(moveZ), v(held)));
                 }
-                LocalVar most = u.let("most", min(f(STRIDE), mul(f(0.25), v(ri))));
-                LocalVar pull = u.let("pull", hold(u, "pull", pullX, pullZ, v(most)));
-                LocalVar push = u.let("push", hold(u, "push", pushX, pushZ, v(ri)));
-                u.store(state, add(v(base), i(5)),
-                        div(add(mul(v(pullX), v(pull)), mul(v(pushX), v(push))), v(metres)));
-                u.store(state, add(v(base), i(6)),
-                        div(add(mul(v(pullZ), v(pull)), mul(v(pushZ), v(push))), v(metres)));
+                u.store(state, add(v(base), i(5)), div(v(moveX), v(metres)));
+                u.store(state, add(v(base), i(6)), div(v(moveZ), v(metres)));
             });
         });
-        return new Function(pulling ? "bubblesPull" : "bubblesSeparate", new Type.FunctionType(Type.VOID, List.of()), b.finish());
+        return new Function(pulling ? "bubblesPull" : "bubblesSeparate", new Type.FunctionType(Type.VOID, List.of()),
+                b.finish());
+    }
+
+    /**
+     * One invocation a slot: one Jacobi pass over a floating bubble's contacts, on the moves the pull gave them, read at
+     * {@code from} in each state and written at {@code to}. Two bubbles touching, or nearly, may close by no more than
+     * the gap between them; what they would close by past it is a contact force's to cancel, equal and opposite, so each
+     * gives way inversely to its drag, this one by {@code rj / (ri + rj)} of it, at {@link #RELAX} so a bubble with
+     * many contacts is not overcorrected. So a large bubble pressing on a small one shoves it aside, a clump's forces
+     * sum to nothing, and it does not push itself along. Bindings: {@code state} (0), {@code heads} (1), {@code next}
+     * (2), {@code traits} (3), {@code bubbleParams} (4).
+     */
+    static Function contact(int nx, int nz, int cap, int from, int to) {
+        Buffer state = new Buffer("state", 0, F32);
+        Buffer heads = new Buffer("heads", 1, I32);
+        Buffer next = new Buffer("next", 2, I32);
+        Buffer traits = new Buffer("traits", 3, F32);
+        Buffer param = new Buffer("bubbleParams", 4, F32);
+        Body b = new Body();
+        LocalVar s = b.let("s", new Expr.InvocationId());
+        b.when(lt(v(s), i(cap)), t -> {
+            LocalVar base = t.let("base", mul(v(s), i(STATE)));
+            t.when(gt(load(state, add(v(base), i(3))), f(1.5)), u -> {
+                LocalVar metres = u.let("metres", load(param, i(1)));
+                LocalVar x = u.let("x", load(state, v(base)));
+                LocalVar z = u.let("z", load(state, add(v(base), i(2))));
+                LocalVar ri = u.let("ri", load(traits, mul(v(s), i(TRAIT))));
+                // This bubble's move and the others', in metres.
+                LocalVar mx = u.let("mx", mul(load(state, add(v(base), i(from))), v(metres)));
+                LocalVar mz = u.let("mz", mul(load(state, add(v(base), i(from + 1))), v(metres)));
+                LocalVar fixX = u.let("fixX", f(0));
+                LocalVar fixZ = u.let("fixZ", f(0));
+                new Neighbours(state, heads, next, traits, s, x, z, metres, nx, nz).each(u, "k",
+                        (o, n, ddx, ddz, d, rj, other) -> {
+                            LocalVar gap = o.let(n + "gap", sub(d, add(v(ri), rj)));
+                            o.when(lt(v(gap), mul(f(TOUCH), add(v(ri), rj))), p -> {
+                                LocalVar ob = p.let(n + "mb", mul(other, i(STATE)));
+                                LocalVar ux = p.let(n + "ux", div(ddx, d));
+                                LocalVar uz = p.let(n + "uz", div(ddz, d));
+                                // How much they close by, this toward that, past what the gap allows.
+                                LocalVar closing = p.let(n + "closing", sub(add(
+                                        mul(sub(v(mx), mul(load(state, add(v(ob), i(from))), v(metres))), v(ux)),
+                                        mul(sub(v(mz), mul(load(state, add(v(ob), i(from + 1))), v(metres))), v(uz))),
+                                        max(v(gap), f(0))));
+                                p.when(gt(v(closing), f(0)), q -> {
+                                    LocalVar give = q.let(n + "give",
+                                            mul(f(RELAX), mul(v(closing), div(rj, add(v(ri), rj)))));
+                                    q.set(fixX, sub(v(fixX), mul(v(give), v(ux))));
+                                    q.set(fixZ, sub(v(fixZ), mul(v(give), v(uz))));
+                                });
+                            });
+                        });
+                u.store(state, add(v(base), i(to)), div(add(v(mx), v(fixX)), v(metres)));
+                u.store(state, add(v(base), i(to + 1)), div(add(v(mz), v(fixZ)), v(metres)));
+            });
+        });
+        return new Function("bubblesContact" + from, new Type.FunctionType(Type.VOID, List.of()), b.finish());
+    }
+
+    /** What a bubble sees of another near it: the way to it, in metres, how far, its radius, and its slot. */
+    private interface Pair {
+        void meet(Body o, String name, Expr ddx, Expr ddz, Expr d, Expr rj, Expr other);
+    }
+
+    /**
+     * The floating bubbles in a bubble's cell and the eight around it, walked by the cells' lists: each but itself
+     * handed to a {@link Pair}.
+     */
+    private record Neighbours(Buffer state, Buffer heads, Buffer next, Buffer traits, LocalVar self, LocalVar x,
+                              LocalVar z, LocalVar metres, int nx, int nz) {
+
+        void each(Body u, String name, Pair pair) {
+            LocalVar col = u.let(name + "col", floor(clamp(v(x), f(0), f(nx - 1.001))));
+            LocalVar row = u.let(name + "row", floor(clamp(v(z), f(0), f(nz - 1.001))));
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    String n = name + (dx + 1) + (dz + 1);
+                    Expr cx = add(v(col), f(dx));
+                    Expr cz = add(v(row), f(dz));
+                    Expr within = and(and(not(lt(cx, f(0))), lt(cx, f(nx))), and(not(lt(cz, f(0))), lt(cz, f(nz))));
+                    u.when(within, w -> {
+                        LocalVar j = w.let(n + "j", load(heads, toInt(add(mul(cz, f(nx)), cx))));
+                        w.loop(gt(v(j), i(0)), l -> {
+                            LocalVar other = l.let(n + "o", sub(v(j), i(1)));
+                            LocalVar ob = l.let(n + "ob", mul(v(other), i(STATE)));
+                            l.when(not(eq(v(other), v(self))), o -> {
+                                LocalVar ddx = o.let(n + "dx", mul(sub(load(state, v(ob)), v(x)), v(metres)));
+                                LocalVar ddz = o.let(n + "dz", mul(sub(load(state, add(v(ob), i(2))), v(z)), v(metres)));
+                                LocalVar d = o.let(n + "d",
+                                        add(sqrt(add(mul(v(ddx), v(ddx)), mul(v(ddz), v(ddz)))), f(1e-7)));
+                                LocalVar rj = o.let(n + "rj", load(traits, mul(v(other), i(TRAIT))));
+                                pair.meet(o, n, v(ddx), v(ddz), v(d), v(rj), v(other));
+                            });
+                            l.set(j, load(next, v(other)));
+                        });
+                    });
+                }
+            }
+        }
     }
 
     /**

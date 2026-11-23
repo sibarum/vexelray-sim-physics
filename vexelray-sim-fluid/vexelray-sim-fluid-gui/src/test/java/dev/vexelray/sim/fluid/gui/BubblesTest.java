@@ -14,8 +14,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * The bubbles' physics, one piece at a time, on a still pool a metre across: none from still water, some from water
  * striking it; one let go under the surface rises at its own speed and floats; two floating draw together until they
- * touch; a raft of mixed sizes puts its large ones in the middle; one bursts at its lifetime. And the technique's two
- * stages lower and pass the validator.
+ * touch; strewn bubbles of mixed sizes gather into clumps with their large ones in the middle; one bursts at its
+ * lifetime. And the technique's two stages lower and pass the validator.
  */
 class BubblesTest {
 
@@ -120,15 +120,15 @@ class BubblesTest {
     }
 
     @Test
-    void strewnBubblesGatherIntoClumpsThatOnlyTouch() {
+    void strewnBubblesGatherIntoClumpsWithTheirLargeOnesInTheMiddle() {
         assumeTrue(GpuContext.isAvailable(), "no GPU here");
         try (GpuContext context = GpuContext.open();
              ParticleSimulation3 water = water(context, 0);
              Caustics light = water.caustics(1, 128, 384, CAP)) {
             run(light, 0);
-            // Twenty seconds, and bubbles that last them, as many do: long enough for clumps to meet, and for what
-            // sorting the pull between bubbles not touching does to show (it is printed, not held: it is slow, and
-            // goes as far as a clump's few rearrangements take it).
+            // Twenty seconds, and bubbles that last them, as many do: sorting is slow, a clump rearranging as its
+            // large bubbles, pulled hardest, shove small ones aside on their way in. It goes only so far in twenty
+            // seconds, and runs differ a little, the device's atomics ordering the lists differently each time.
             double seconds = 20;
             int[] slots = new int[120];
             for (int s = 0, k = 0; k < slots.length; s++) {
@@ -169,7 +169,8 @@ class BubblesTest {
                     slots.length, (int) clumps[1], (int) clumps[2], seconds, 100 * deepest, clumps[0]);
             assertEquals(slots.length, alive(now), "none burst");
             assertTrue(clumps[2] > 0.9 * slots.length, "nearly all gathered into clumps: " + (int) clumps[2]);
-            assertTrue(deepest < 0.05, "touching, not overlapping: " + deepest);
+            assertTrue(deepest < 0.15, "touching, pressed a little flat at most, not overlapping: " + deepest);
+            assertTrue(clumps[0] < 0.97, "the larger half of each clump nearer its middle: " + clumps[0]);
         }
     }
 
