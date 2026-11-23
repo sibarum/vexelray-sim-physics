@@ -12,7 +12,7 @@ import dev.vexelray.sim.core.coupling.Solid;
 import dev.vexelray.sim.core.gui.AppCompute;
 import dev.vexelray.sim.core.gui.FeedKeeper;
 import dev.vexelray.sim.fluid.gui.Caustics;
-import dev.vexelray.sim.fluid.gui.Spray;
+import dev.vexelray.sim.fluid.gui.Bubbles;
 import dev.vexelray.sim.fluid.gui.ParticleSimulation3;
 import dev.vexelray.sim.fluid.particle.Flip3;
 import dev.vexelray.sim.physics.CoupledBodies;
@@ -174,6 +174,7 @@ public final class Physics implements AutoCloseable {
             make(s.nodes());
         }
         water.load(particles(), new float[3][particles], mass(), waterParams());
+        caustics.emptyBubbles();                                     // the air the water held before, gone with it
         fluid.solid(Solid.resting(0, 0, 0, 0, 0, 0));                 // nothing in the water while it settles
         fluid.advance((int) Math.round(SETTLE / dt));
         fluid.load(Solid.resting(0, 0, 0, 0, 0, 0), SETTLE);          // and nothing owed to it
@@ -188,7 +189,7 @@ public final class Physics implements AutoCloseable {
         coupling = new Coupling(fluid, new Held(new CoupledBoxes(box, Physics::boxParams)), 0, EXCHANGE);
         steps = 0;
         stepMs = 0;
-        keep();
+        keep(0);
         rebase();
         report(true);
         step(new Next());
@@ -298,7 +299,7 @@ public final class Physics implements AutoCloseable {
     public void light(Light l) {
         dispersion = l.dispersion();
         if (coupling != null) {
-            keep();                                                 // so a held world shows it too
+            keep(0);                                               // so a held world shows it too
         }
     }
 
@@ -328,7 +329,7 @@ public final class Physics implements AutoCloseable {
         if (owed >= 1) {
             long start = System.nanoTime();
             coupling.run(STEP_SECONDS);
-            keep();
+            keep(STEP_SECONDS);
             steps++;
             since++;
             windowSteps++;
@@ -371,7 +372,7 @@ public final class Physics implements AutoCloseable {
             box = new BoxSimulation(context, new BoxStep(1, 1));
         }
         coupling = new Coupling(fluid, new Held(new CoupledBoxes(box, Physics::boxParams)), 0, EXCHANGE);
-        caustics = water.caustics(1, Caustics.MAP, Caustics.PHOTONS, Spray.CAP);
+        caustics = water.caustics(1, Caustics.MAP, Caustics.PHOTONS, Bubbles.CAP);
         waterFeed = feeds.buffers(SLOTS, FeedKeeper.bytes(caustics.words()), writer);
         waterKeeper = caustics.keeper(waterFeed);
         generations.put(++generation, waterFeed);
@@ -383,7 +384,7 @@ public final class Physics implements AutoCloseable {
             boxFeed = feeds.buffers(SLOTS, FeedKeeper.bytes(box.shownWords()), writer);
             boxKeeper = FeedKeeper.beside(box.accelerator(), box.shown(), boxFeed);
         }
-        shown.send(new Shown(generation, waterFeed, boxFeed, n, caustics.map(), caustics.spray(), WIDTH));
+        shown.send(new Shown(generation, waterFeed, boxFeed, n, caustics.map(), caustics.bubbles(), WIDTH));
     }
 
     /** The window draws generation {@code id} now: the water's feeds before it are closed, as nothing will show them. */
@@ -401,11 +402,12 @@ public final class Physics implements AutoCloseable {
 
     /**
      * The water's grid with the light its surface gathers on the floor, the box shadowing it, and the box's step, each
-     * in a free slot of its feed, handed over at submission.
+     * in a free slot of its feed, handed over at submission; the bubbles moved through {@code seconds} of the world's
+     * time, none when nothing has been stepped.
      */
-    private void keep() {
+    private void keep(double seconds) {
         Solid s = coupling.solid() != null ? coupling.solid() : box.solid(0);
-        caustics.run(SUN[0], SUN[1], SUN[2], dispersion, s, cell);
+        caustics.run(SUN[0], SUN[1], SUN[2], dispersion, s, cell, seconds);
         long now = System.nanoTime();
         waterKeeper.keep(now);
         boxKeeper.keep(now);

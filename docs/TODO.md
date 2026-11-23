@@ -47,9 +47,10 @@
           particle has nothing bringing its `J` back. A `J` let go toward rest where it is stretched might keep both.
         - *The grid is coarse*: at 40 nodes a cell is 2.56 cm. At 64 the ripples sharpen and the cube plunges 6 cm
           deeper, but a world step is 105 ms, 16% of real time.
-        Spray is drawn since 2026-11-21: the particles where the smoothed grid holds under a quarter of rest, as drops
-        (`Spray`, `SprayTechnique`; what they still lack is in vexelray-sim-fluid's TODO). At 40 nodes what it shows is
-        mostly water hanging off a box pulled out, and a drop or two off a wave's peak: the grid throws little else.
+        Bubbles are drawn since 2026-11-23 (they replaced the spray's drops, which read as suds): air the water traps
+        where it strikes itself, rising, floating and gathering into clumps (`Bubbles`, `BubbleTechnique`; what they
+        still lack is in vexelray-sim-fluid's TODO). At their real sizes, 1 to 12 mm, they show from up close; from the
+        demo's first view they are specks.
       - **The settings panel scrolls** since the water's two rows: the light's is under the fold at the first size.
       - **No native image and no installer**: vexelray-dist ships the fluid and rigid demos, not this one.
       - **The box's picture does not blend between steps**: its `alpha` param stays at zero, a millisecond behind,

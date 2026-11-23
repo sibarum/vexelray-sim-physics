@@ -80,18 +80,18 @@ public final class SurfaceTechnique implements RenderTechnique {
      * {@code (k·ny + j)·nx + i}, and the mass of a node of rest fluid, the surface being where the grid crosses half of
      * it. With {@code light} above zero, each slot also holds the light the surface gathers on the pool's floor
      * after the grid, {@code light × light} texels a colour ({@link Caustics}), which the lining shows; and with
-     * {@code spray} above zero, as many drops thrown clear after that ({@link Spray}), which {@link SprayTechnique}
-     * draws. Spray is kept only with the light.
+     * {@code bubbles} above zero, that many bubbles' slots after that ({@link Bubbles}), which
+     * {@link BubbleTechnique} draws. Bubbles are kept only with the light.
      */
-    public record Grid(int nx, int ny, int nz, double restMass, int light, int spray) {
+    public record Grid(int nx, int ny, int nz, double restMass, int light, int bubbles) {
 
         public Grid {
-            if (spray > 0 && light <= 0) {
-                throw new IllegalArgumentException("spray is kept after the light, so it needs the light");
+            if (bubbles > 0 && light <= 0) {
+                throw new IllegalArgumentException("bubbles are kept after the light, so they need the light");
             }
         }
 
-        /** A grid kept with its light and no spray. */
+        /** A grid kept with its light and no bubbles. */
         public Grid(int nx, int ny, int nz, double restMass, int light) {
             this(nx, ny, nz, restMass, light, 0);
         }
@@ -103,7 +103,7 @@ public final class SurfaceTechnique implements RenderTechnique {
 
         /** The words a step of this grid takes. */
         public int words() {
-            return light > 0 ? Caustics.words(nx, ny, nz, light) + Spray.words(spray) : nx * ny * nz;
+            return light > 0 ? Caustics.words(nx, ny, nz, light) + Bubbles.words(bubbles) : nx * ny * nz;
         }
     }
 

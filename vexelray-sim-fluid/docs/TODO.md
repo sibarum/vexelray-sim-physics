@@ -24,16 +24,26 @@ cannot be fixed from here at all.
         4%. It rounds the water's edges by about a node and thins a sheet one node thick toward the iso level; the dam
         break's thin spread still shows whole at 40³, but a finer splash would lose its finest drops. It runs only where
         `Caustics` does, which every 3D picture of the demos is.
-      - **Spray is drawn as drops** (`Spray`, `SprayTechnique`, 2026-11-21): each particle where the smoothed grid holds
-        under `Spray.THIN` (a quarter) of rest, up to `Spray.CAP`, as a lit ball a third of a node across. Left:
-        - *Only the coupled demo draws it.* The fluid demo's 3D run (`BoxRun`) would need `caustics(..., Spray.CAP)`,
-          the spray in its `Grid`, and a `SprayTechnique` in its view.
-        - *A drop is not in the light*: it casts no shadow or light on the floor, and the water's reflected and
-          refracted rays do not see it.
-        - *Between a quarter and a half of rest nothing is drawn*: a particle there is neither surface nor drop, so a
-          sheet thinning out shows a gap before its drops. Lowering `THIN` toward the iso speckles the surface's skin.
-        - *A drop is a ball whatever its speed*; fast spray would read better stretched along its velocity, which the
-          feed holds only as a speed (a drop's fourth word), not a direction.
+      - **Bubbles** (`Bubbles`, `BubbleTechnique`, 2026-11-23, in place of the spray's drops): air entrained where a
+        surface particle moves faster than `Bubbles.SLOW`, a log-normal of radii, rising at Stokes's and Mendelson's
+        terminal speed with the grid's flow, floating on the smoothed surface, drawn together by the capillary pull
+        (`F = 2πσ q₁q₂ K₁(d/ℓc)/ℓc`), kept only touching, and burst at a drawn lifetime. Held by `BubblesTest`. Left:
+        - *Clumps do not sort by size, or barely.* Rafts of mixed bubbles put their large ones in the middle; here, with
+          the pull held to `Bubbles.STRIDE` a pass (unheld, a large pair crushed the small bubble between them), 120
+          strewn bubbles gather into clumps in 20 s that are not sorted (the larger half 1.01 as far from a clump's
+          middle as the smaller; 0.88 to 0.97 before the hold). What rearranges a clump is only the weak pull between
+          bubbles not touching. What would sort them is worth finding: the meniscus `q = R³/3ℓc²` holds only below the
+          capillary length and overstates a large bubble's pull many times over; the water's flow shearing a raft; or
+          bubbles merging where their films meet, which is not modelled at all.
+        - *A bubble the box takes in is popped*, so the air trapped under a box, which would gather under it and slip
+          out at its edges, is lost.
+        - *How much air is entrained is a tuning* (`RATE`, `SLOW`, `BAND`), as in the paper the model is from: set by eye so a
+          toss of the box leaves bubbles enough to see round it (`RATE` 40, `SLOW` 0.4 m/s).
+        - *The water does not feel them*, and they are not in the light, its reflections, or the floor's caustics.
+        - *Only the coupled demo draws them.* The fluid demo's 3D run (`BoxRun`) would need `caustics(..., Bubbles.CAP)`,
+          the bubbles in its `Grid`, and a `BubbleTechnique` in its view.
+        - *Water thrown clear is no longer drawn*: the spray's drops are gone, and a sheet too thin for the grid shows
+          nothing again. Spray proper (airborne drops, ballistic) is the third kind of the same model, not built.
       - **The columns at the walls and under a solid are filled, not found.** Their crossing is the grid's (less mass
         beside a wall, so a groove a node and a half deep) or the solid's underside, either of which focused light into
         stripes; `Caustics` fills them from the water further in (`fillKernel`, about half the grid's width of passes).

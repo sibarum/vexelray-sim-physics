@@ -42,6 +42,7 @@ import static dev.supirvast.vastir.build.Body.input;
 import static dev.supirvast.vastir.build.Body.load;
 import static dev.supirvast.vastir.build.Body.lt;
 import static dev.supirvast.vastir.build.Body.max;
+import static dev.supirvast.vastir.build.Body.min;
 import static dev.supirvast.vastir.build.Body.mod;
 import static dev.supirvast.vastir.build.Body.mul;
 import static dev.supirvast.vastir.build.Body.neg;
@@ -56,39 +57,41 @@ import static dev.supirvast.vastir.build.Body.vec3;
 import static dev.supirvast.vastir.build.Body.vec4;
 
 /**
- * The spray a step keeps after its light ({@link Spray}), drawn as drops: each a small ball facing the eye, white and
- * diffuse, lit by the same sun as what is around it, and partly see-through ({@link #OPACITY}), blended over the rest
- * of the view. In the same view as {@link SurfaceTechnique} and through the same lens, so the two line up, and the water
- * and the box hide a drop behind them per pixel through the view's depth. Drawn last of the view's techniques.
+ * The bubbles a step keeps after its light ({@link Bubbles}), drawn as what they are, thin films of water round air:
+ * each a ball facing the eye at its own radius, clear through its middle, where the eye looks through two films
+ * square on, and bright toward its rim, where it looks along them and they reflect the sky ({@link #CLEAR},
+ * {@link #RIM}), with the sun's glint on it. Blended over the rest of the view, in the same view as
+ * {@link SurfaceTechnique} and through the same lens, so the two line up; a floating bubble's centre is on the surface,
+ * and the water hides its lower half per pixel through the view's depth, so it shows as the dome it is. Drawn last of
+ * the view's techniques.
  *
- * <p>A drop is two triangles, six vertices, made in the vertex stage from the vertex's index alone: the drop's place
- * is read from the feed's slot, where the step left it, so nothing is uploaded. Slots past the step's number of drops
- * are folded to a point and draw nothing. The fragment stage rounds the square into a disc and writes the depth of the
- * ball's front there, so a drop half in the water shows half; a fragment outside the disc writes the far plane, which
+ * <p>A bubble is two triangles, six vertices, made in the vertex stage from the vertex's index alone: its place and
+ * radius are read from the feed's slot, where the step left them, so nothing is uploaded. An empty slot, of radius
+ * zero, is folded to a point and draws nothing. The fragment stage rounds the square into a disc and writes the depth
+ * of the ball's front there, so a bubble half in the water shows half; a fragment outside the disc writes the far plane, which
  * the depth test refuses, so it draws nothing.
  *
  * <p>The window's: made, realised, recorded and closed on the thread that records frames, as any technique is.
  */
-public final class SprayTechnique implements RenderTechnique {
+public final class BubbleTechnique implements RenderTechnique {
 
     /** The binding the feed is read from: the same feed {@link SurfaceTechnique#GRID} reads. */
     public static final String GRID = "grid";
 
-    /** A drop's radius, in node spacings: about a particle's own size, since a particle is an eighth of a cell. */
-    public static final double RADIUS = 0.3;
-
-    /** The share of a drop's light that comes from everywhere; the rest is the sun's by the cosine. */
-    private static final double AMBIENT = 0.45;
-
     /**
-     * How much light a drop stops through its middle. A drop stands for a centimetre of water broken into spray, which
-     * scatters what reaches it every way, so it is white and diffuse, and only partly there: what is behind shows
-     * through it, more toward its rim.
+     * How much of what is behind a bubble its middle stops, looking through two films square on: a film reflects a few
+     * percent each way, about water's own {@code 0.02} a face, four faces.
      */
-    public static final double OPACITY = 0.7;
+    static final double CLEAR = 0.1;
 
-    /** The scattering through a drop's diameter that stops {@link #OPACITY} of the light: {@code −ln(1 − OPACITY)}. */
-    private static final double SCATTER = -Math.log(1 - OPACITY);
+    /** How much its rim stops, looking along the film, where it reflects nearly everything. */
+    static final double RIM = 0.85;
+
+    /** How the reflection rises toward the rim: Schlick's fifth power, softened, as a film is thinner than a ball. */
+    private static final double RIM_POWER = 3;
+
+    /** How tight the sun's glint is, a mirror's: a power of the cosine. */
+    private static final double GLINT = 60;
 
     /** The push block: the eye, its yaw and pitch, the aspect, the focal length, then the sun in the eye's frame. */
     private static final int PUSH_FLOATS = 12;
@@ -100,24 +103,24 @@ public final class SprayTechnique implements RenderTechnique {
     private final double near;
     private final double far;
     private final double[] sun;
-    private final double radius;
+    private final double cell;
     private GraphicsPipeline pipeline;
     private DrawCommands commands;
     private Arena arena;
     private MemorySegment push;
 
     /**
-     * @param grid        what the feed's slots hold, which must keep spray ({@link SurfaceTechnique.Grid#spray})
+     * @param grid        what the feed's slots hold, which must keep bubbles ({@link SurfaceTechnique.Grid#bubbles})
      * @param orbit       the eye, as the water's technique has it
      * @param focalLength the lens, as the water's technique has it
      * @param near        the near plane of the view's depth, the water's ({@link SurfaceTechnique#depthNear})
      * @param far         its far plane ({@link SurfaceTechnique#depthFar})
      * @param sun         toward the light, unit length, {@code y} up, as what is around the water is lit
      */
-    public SprayTechnique(SurfaceTechnique.Grid grid, Orbit orbit, double focalLength, double near, double far,
+    public BubbleTechnique(SurfaceTechnique.Grid grid, Orbit orbit, double focalLength, double near, double far,
                           double[] sun) {
-        if (grid.spray() <= 0) {
-            throw new IllegalArgumentException("the feed keeps no spray to draw");
+        if (grid.bubbles() <= 0) {
+            throw new IllegalArgumentException("the feed keeps no bubbles to draw");
         }
         this.grid = grid;
         this.orbit = orbit;
@@ -125,7 +128,7 @@ public final class SprayTechnique implements RenderTechnique {
         this.near = near;
         this.far = far;
         this.sun = sun.clone();
-        this.radius = RADIUS * FluidField.cell(grid.nx(), grid.ny(), grid.nz());
+        this.cell = FluidField.cell(grid.nx(), grid.ny(), grid.nz());
     }
 
     @Override
@@ -160,7 +163,7 @@ public final class SprayTechnique implements RenderTechnique {
         commands.bindDescriptorSet(frame.commandBuffer(), pipeline, bindingSet(), frame.bindings());
         commands.push(frame.commandBuffer(), pipeline, Vk.SHADER_STAGE_VERTEX_BIT | Vk.SHADER_STAGE_FRAGMENT_BIT, push,
                 PUSH_BYTES);
-        commands.draw(frame.commandBuffer(), 6 * grid.spray());
+        commands.draw(frame.commandBuffer(), 6 * grid.bubbles());
     }
 
     @Override
@@ -199,30 +202,33 @@ public final class SprayTechnique implements RenderTechnique {
 
     private static final Type.Vector VEC4 = new Type.Vector(F32, 4);
 
-    /** The varying a drop's vertices hand on: where in the disc ({@code x, y} in −1..1), and the drop's depth. */
+    /**
+     * The varying a bubble's vertices hand on: where in the disc ({@code x, y} in −1..1), the bubble's centre's depth,
+     * and its radius, in the view's units.
+     */
     private static final int DISC_LOCATION = 0;
 
     /**
-     * The vertex stage: the drop the vertex is of, and which corner, its centre read from the feed and turned into the
-     * eye's frame, the corner put a radius out across the view, and projected through the march's pinhole.
+     * The vertex stage: the bubble the vertex is of, and which corner, its centre and radius read from the feed, the
+     * centre turned into the eye's frame, the corner put a radius out across the view, and projected through the
+     * march's pinhole.
      */
     byte[] vertexSpirv() {
         PushConstants camera = block();
         Buffer feed = new Buffer(GRID, 0, F32);
         int offset = Caustics.words(grid.nx(), grid.ny(), grid.nz(), grid.light());
-        double cell = FluidField.cell(grid.nx(), grid.ny(), grid.nz());
         ClipCurve depth = new ClipCurve(near, far);
         Body b = new Body();
         LocalVar index = b.let("index", new Expr.BuiltinRead(Builtin.VERTEX_INDEX));
-        LocalVar drop = b.let("drop", div(v(index), i(6)));
+        LocalVar bubble = b.let("bubble", div(v(index), i(6)));
         LocalVar corner = b.let("corner", mod(v(index), i(6)));
         // Two triangles: (−1,−1) (1,−1) (1,1), then (−1,−1) (1,1) (−1,1).
         LocalVar cx = b.let("cx", f(-1));
         LocalVar cy = b.let("cy", f(-1));
         b.when(or(or(eq(v(corner), i(1)), eq(v(corner), i(2))), eq(v(corner), i(4))), t -> t.set(cx, f(1)));
         b.when(or(or(eq(v(corner), i(2)), eq(v(corner), i(4))), eq(v(corner), i(5))), t -> t.set(cy, f(1)));
-        LocalVar count = b.let("count", toInt(load(feed, i(offset))));
-        LocalVar base = b.let("base", add(i(offset + Spray.HEADER), mul(v(drop), i(Spray.DROP))));
+        LocalVar base = b.let("base", add(i(offset + Bubbles.HEADER), mul(v(bubble), i(Bubbles.SHOWN))));
+        LocalVar radius = b.let("radius", mul(load(feed, add(v(base), i(3))), f(cell)));
         Expr[] world = new Expr[3];
         int[] nodes = {grid.nx(), grid.ny(), grid.nz()};
         for (int k = 0; k < 3; k++) {
@@ -239,28 +245,29 @@ public final class SprayTechnique implements RenderTechnique {
         LocalVar az = b.let("az", add(mul(v(rx), v(syaw)), mul(v(rz), v(cyaw))));
         LocalVar vy = b.let("vy", add(mul(v(ry), v(cpitch)), mul(v(az), v(spitch))));
         LocalVar vz = b.let("vz", sub(mul(v(az), v(cpitch)), mul(v(ry), v(spitch))));
-        LocalVar px = b.let("px", add(v(ax), mul(v(cx), f(radius))));
-        LocalVar py = b.let("py", add(v(vy), mul(v(cy), f(radius))));
-        // The quad at the ball's front, so the hardware's clip at the eye refuses a drop the eye is inside.
-        LocalVar qz = b.let("qz", sub(v(vz), f(radius)));
+        LocalVar px = b.let("px", add(v(ax), mul(v(cx), v(radius))));
+        LocalVar py = b.let("py", add(v(vy), mul(v(cy), v(radius))));
+        // The quad at the ball's front, so the hardware's clip at the eye refuses a bubble the eye is inside.
+        LocalVar qz = b.let("qz", sub(v(vz), v(radius)));
         LocalVar clip = b.let("clip", new Expr.VectorConstruct(VEC4, List.of(
                 div(mul(pushed(camera, 6), v(px)), pushed(camera, 5)),
                 neg(mul(pushed(camera, 6), v(py))),
                 depth.clipZ(v(qz)),
                 v(qz))));
-        // A slot past the step's drops, or a drop at or behind the near plane, is folded to one point: no area.
-        b.when(or(not(lt(v(drop), v(count))), not(gt(v(qz), f(near)))),
+        // An empty slot, or a bubble at or behind the near plane, is folded to one point: no area.
+        b.when(or(not(gt(v(radius), f(0))), not(gt(v(qz), f(near)))),
                 t -> t.set(clip, new Expr.VectorConstruct(VEC4, List.of(f(-4), f(-4), f(0.5), f(1)))));
         b.write(Builtin.POSITION, v(clip));
-        b.write(InterfaceVar.output("vDisc", DISC_LOCATION, VEC4), vec4(vec3(v(cx), v(cy), v(vz)), f(0)));
+        b.write(InterfaceVar.output("vDisc", DISC_LOCATION, VEC4), vec4(vec3(v(cx), v(cy), v(vz)), v(radius)));
         Function main = new Function("main", new Type.FunctionType(Type.VOID, List.of()), b.finish());
         return new CoreToSpirv().lower(new CoreModule().addEntryPoint(EntryPoint.of(main, ShaderStage.VERTEX)))
                 .toByteArray();
     }
 
     /**
-     * The fragment stage: the disc of the ball facing the eye, its normal from where in the disc, lit by the sun and the
-     * sky, with a glint; and the depth of the ball's front there. Outside the disc, the far plane, which draws nothing.
+     * The fragment stage: the disc of the ball facing the eye, its normal from where in the disc; the film's
+     * reflection of the sky rising from {@link #CLEAR} through the middle to {@link #RIM} at the edge, and the sun's
+     * glint in it; and the depth of the ball's front there. Outside the disc, the far plane, which draws nothing.
      */
     byte[] fragmentSpirv() {
         PushConstants camera = block();
@@ -271,20 +278,24 @@ public final class SprayTechnique implements RenderTechnique {
         LocalVar dx = b.let("dx", component(input(disc), 0));
         LocalVar dy = b.let("dy", component(input(disc), 1));
         LocalVar centre = b.let("centre", component(input(disc), 2));
+        LocalVar radius = b.let("radius", component(input(disc), 3));
         LocalVar r2 = b.let("r2", add(mul(v(dx), v(dx)), mul(v(dy), v(dy))));
         LocalVar nz = b.let("nz", sqrt(max(sub(f(1), v(r2)), f(0))));
-        // The normal toward the eye is −z in the eye's frame; the sun is pushed already turned into it.
+        // The normal toward the eye is (dx, dy, −nz) in the eye's frame, the eye looking along +z; the sun is pushed
+        // already turned into it. The eye's ray reflected about the normal: (2nz·dx, 2nz·dy, 1 − 2nz²).
         Expr sx = pushed(camera, 7);
         Expr sy = pushed(camera, 8);
         Expr sz = pushed(camera, 9);
-        LocalVar lit = b.let("lit", max(add(add(mul(v(dx), sx), mul(v(dy), sy)), mul(neg(v(nz)), sz)), f(0)));
-        // Diffuse only: white, by the sky's share and the sun's cosine. The opacity is what the ball's thickness
-        // there scatters, 1 − e^(−k·t), its thickness running from the whole diameter at the middle to none at the rim.
-        LocalVar light = b.let("light", add(f(AMBIENT), mul(f(1 - AMBIENT), v(lit))));
-        LocalVar alpha = b.let("alpha", sub(f(1), Expr.MathCall.exp(mul(f(-SCATTER), v(nz)))));
+        LocalVar mirror = b.let("mirror", max(add(add(mul(mul(f(2), v(nz)), mul(v(dx), sx)),
+                mul(mul(f(2), v(nz)), mul(v(dy), sy))), mul(sub(f(1), mul(f(2), mul(v(nz), v(nz)))), sz)), f(0)));
+        LocalVar glint = b.let("glint", Expr.MathCall.pow(v(mirror), f(GLINT)));
+        // The film reflects more the more it is looked along: from the middle's clear to the rim's.
+        LocalVar along = b.let("along", Expr.MathCall.pow(sub(f(1), v(nz)), f(RIM_POWER)));
+        LocalVar alpha = b.let("alpha", min(f(1), add(add(f(CLEAR), mul(f(RIM - CLEAR), v(along))), v(glint))));
+        LocalVar light = b.let("light", min(f(1), add(f(0.9), v(glint))));
         b.write(colour, vec4(vec3(v(light), v(light), v(light)), v(alpha)));
         LocalVar z = b.let("z", f(1));
-        b.when(not(gt(v(r2), f(1))), t -> t.set(z, depth.ofViewZ(sub(v(centre), mul(f(radius), v(nz))))));
+        b.when(not(gt(v(r2), f(1))), t -> t.set(z, depth.ofViewZ(sub(v(centre), mul(v(radius), v(nz))))));
         b.write(Builtin.FRAG_DEPTH, v(z));
         Function main = new Function("main", new Type.FunctionType(Type.VOID, List.of()), b.finish());
         return new CoreToSpirv().lower(new CoreModule().addEntryPoint(EntryPoint.of(main, ShaderStage.FRAGMENT)))
@@ -316,6 +327,6 @@ public final class SprayTechnique implements RenderTechnique {
 
     @Override
     public String toString() {
-        return "SprayTechnique[" + grid.spray() + " drops]";
+        return "BubbleTechnique[" + grid.bubbles() + " bubbles]";
     }
 }

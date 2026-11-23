@@ -455,19 +455,20 @@ public final class ParticleSimulation3 implements AutoCloseable {
     }
 
     /**
-     * As above, and the spray kept after the light: as many as {@code spray} of the particles thrown clear of the
-     * surface ({@link Spray}), picked beside the light each time it is worked out. None for zero.
+     * As above, and the bubbles kept after the light: as many as {@code bubbles}, made from the water where it strikes
+     * itself, carried by it, floating and gathering on its surface ({@link Bubbles}), each time the light is worked
+     * out. None for zero; else a power of two.
      */
-    public Caustics caustics(double restMass, int map, int photons, int spray) {
-        if (spray <= 0) {
+    public Caustics caustics(double restMass, int map, int photons, int bubbles) {
+        if (bubbles <= 0) {
             return caustics(restMass, map, photons);
         }
         if (!onGpu()) {
             throw new IllegalStateException("a simulation on the CPU has no device to trace its light beside");
         }
-        Spray.Source source = new Spray.Source(runner.resident("x"), runner.resident("y"), runner.resident("z"),
-                runner.resident("u"), runner.resident("v"), runner.resident("w"), runner.resident("m"), particles(),
-                spray);
+        Bubbles.Source source = new Bubbles.Source(runner.resident("x"), runner.resident("y"), runner.resident("z"),
+                runner.resident("u"), runner.resident("v"), runner.resident("w"), runner.resident("m"),
+                runner.resident("gu"), runner.resident("gv"), runner.resident("gw"), particles(), bubbles);
         return new Caustics(accelerator, runner.resident("gm"), nx(), ny(), nz(), restMass, map, photons, source);
     }
 

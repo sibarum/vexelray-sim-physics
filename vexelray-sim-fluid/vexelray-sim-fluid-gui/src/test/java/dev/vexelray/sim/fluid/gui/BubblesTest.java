@@ -1,0 +1,425 @@
+package dev.vexelray.sim.fluid.gui;
+
+import dev.supirvast.vastir.tools.GpuContext;
+import dev.vexelray.sim.core.coupling.Solid;
+import dev.vexelray.sim.fluid.particle.Flip3;
+import org.junit.jupiter.api.Test;
+
+import java.util.Random;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * The bubbles' physics, one piece at a time, on a still pool a metre across: none from still water, some from water
+ * striking it; one let go under the surface rises at its own speed and floats; two floating draw together until they
+ * touch; a raft of mixed sizes puts its large ones in the middle; one bursts at its lifetime. And the technique's two
+ * stages lower and pass the validator.
+ */
+class BubblesTest {
+
+    private static final int N = 40;
+    private static final int DEPTH = 14;
+    private static final int PPC = 8;
+    /** A node in metres: the pool is a metre across. */
+    private static final double CELL = 1.0 / (N - 1);
+    private static final double STEP = 1.0 / 60;
+    private static final int CAP = Bubbles.CAP;
+
+    /** Each slot's traits, as the light draws them. */
+    private static final float[] TRAITS = traits();
+
+    @Test
+    void stillWaterMakesNoBubbles() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = water(context, 0);
+             Caustics light = water.caustics(1, 128, 384, CAP)) {
+            for (int k = 0; k < 30; k++) {
+                run(light, STEP);
+            }
+            assertEquals(0, alive(light.bubbleState()), "bubbles in still water");
+        }
+    }
+
+    @Test
+    void waterStrikingTheSurfaceTrapsAir() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = water(context, 2.0)) {
+            try (Caustics light = water.caustics(1, 128, 384, CAP)) {
+                run(light, STEP);
+                int made = alive(light.bubbleState());
+                System.out.printf("a step of the top layer striking at 2 m/s: %d bubbles%n", made);
+                assertTrue(made > 50, made + " bubbles from water striking the surface");
+                assertTrue(made < CAP, "the ring not filled in one step");
+            }
+        }
+    }
+
+    @Test
+    void aBubbleUnderTheSurfaceRisesAtItsOwnSpeedThenFloats() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = water(context, 0);
+             Caustics light = water.caustics(1, 128, 384, CAP)) {
+            run(light, 0);
+            float top = surface(light, 20, 20);
+            float start = top - 8;
+            float[] state = new float[CAP * Bubbles.STATE];
+            int slot = 0;
+            while (TRAITS[slot * Bubbles.TRAIT + 2] < 4) {
+                slot++;                                         // one that will not burst while it is watched
+            }
+            put(state, slot, 20, start, 20, Bubbles.RISING);
+            light.placeBubbles(state);
+            double seconds = 0.2;
+            for (int k = 0; k < Math.round(seconds / STEP); k++) {
+                run(light, STEP);
+            }
+            float[] now = light.bubbleState();
+            int at = slot * Bubbles.STATE;
+            double risen = (now[at + 1] - start) * CELL;
+            double expected = Bubbles.rise(radius(slot)) * seconds;
+            System.out.printf("radius %.2f mm: risen %.1f mm in %.1f s, its terminal rise %.1f mm%n",
+                    1000 * radius(slot), 1000 * risen, seconds, 1000 * expected);
+            assertEquals(Bubbles.RISING, now[at + 3], "still rising");
+            assertEquals(expected, risen, 0.25 * expected + 0.003, "risen at its terminal speed, with the water");
+            for (int k = 0; k < 120; k++) {
+                run(light, STEP);
+            }
+            now = light.bubbleState();
+            assertEquals(Bubbles.FLOATING, now[at + 3], "floating once at the surface");
+            assertEquals(surface(light, now[at], now[at + 2]), now[at + 1], 0.05, "held on the surface");
+        }
+    }
+
+    @Test
+    void twoFloatingBubblesDrawTogetherUntilTheyTouch() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = water(context, 0);
+             Caustics light = water.caustics(1, 128, 384, CAP)) {
+            run(light, 0);
+            double touching = radius(0) + radius(1);
+            double apart = touching + 0.006;
+            float[] state = new float[CAP * Bubbles.STATE];
+            put(state, 0, 20, surface(light, 20, 20), 20, Bubbles.FLOATING);
+            put(state, 1, (float) (20 + apart / CELL), surface(light, 20, 20), 20, Bubbles.FLOATING);
+            light.placeBubbles(state);
+            for (int k = 0; k < 30; k++) {
+                run(light, STEP);
+            }
+            float[] now = light.bubbleState();
+            double d = Math.hypot(now[Bubbles.STATE] - now[0], now[Bubbles.STATE + 2] - now[2]) * CELL;
+            System.out.printf("radii %.2f and %.2f mm, let go %.1f mm apart: %.2f mm apart after half a second%n",
+                    1000 * radius(0), 1000 * radius(1), 1000 * apart, 1000 * d);
+            assertEquals(touching, d, 0.15 * touching, "drawn together until they touch, and no closer");
+        }
+    }
+
+    @Test
+    void strewnBubblesGatherIntoClumpsThatOnlyTouch() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = water(context, 0);
+             Caustics light = water.caustics(1, 128, 384, CAP)) {
+            run(light, 0);
+            // Twenty seconds, and bubbles that last them, as many do: long enough for clumps to meet, and for what
+            // sorting the pull between bubbles not touching does to show (it is printed, not held: it is slow, and
+            // goes as far as a clump's few rearrangements take it).
+            double seconds = 20;
+            int[] slots = new int[120];
+            for (int s = 0, k = 0; k < slots.length; s++) {
+                if (TRAITS[s * Bubbles.TRAIT + 2] > seconds + 1) {
+                    slots[k++] = s;
+                }
+            }
+            float[] state = new float[CAP * Bubbles.STATE];
+            Random random = new Random(7);
+            for (int s : slots) {
+                // Strewn over a disc 18 cm across, covering a fifth of it, as foam spreads from a splash, sizes taken as
+                // the slots have them, so with no order to where: clumps are what they gather into.
+                double a = 2 * Math.PI * random.nextDouble();
+                double r = 0.09 * Math.sqrt(random.nextDouble()) / CELL;
+                float x = (float) (20 + r * Math.cos(a));
+                float z = (float) (20 + r * Math.sin(a));
+                put(state, s, x, surface(light, x, z), z, Bubbles.FLOATING);
+            }
+            light.placeBubbles(state);
+            for (int k = 0; k < Math.round(seconds / STEP); k++) {
+                run(light, STEP);
+            }
+            float[] now = light.bubbleState();
+            double[] clumps = sorting(now, slots);
+            picture(now, slots, System.getProperty("bubbles.picture"));
+            double deepest = 0;
+            for (int a : slots) {
+                for (int b : slots) {
+                    if (a < b) {
+                        double d = Math.hypot(now[a * Bubbles.STATE] - now[b * Bubbles.STATE],
+                                now[a * Bubbles.STATE + 2] - now[b * Bubbles.STATE + 2]) * CELL;
+                        deepest = Math.max(deepest, (radius(a) + radius(b) - d) / (radius(a) + radius(b)));
+                    }
+                }
+            }
+            System.out.printf("%d strewn, in %d clumps of four or more holding %d after %.0f s, the deepest overlap "
+                    + "%.1f%% of a pair's reach: the larger half of each %.2f as far from its middle as the smaller%n",
+                    slots.length, (int) clumps[1], (int) clumps[2], seconds, 100 * deepest, clumps[0]);
+            assertEquals(slots.length, alive(now), "none burst");
+            assertTrue(clumps[2] > 0.9 * slots.length, "nearly all gathered into clumps: " + (int) clumps[2]);
+            assertTrue(deepest < 0.05, "touching, not overlapping: " + deepest);
+        }
+    }
+
+    @Test
+    void aFloatingBubbleBurstsAtItsLifetime() {
+        assumeTrue(GpuContext.isAvailable(), "no GPU here");
+        try (GpuContext context = GpuContext.open();
+             ParticleSimulation3 water = water(context, 0);
+             Caustics light = water.caustics(1, 128, 384, CAP)) {
+            run(light, 0);
+            int slot = 0;
+            while (TRAITS[slot * Bubbles.TRAIT + 2] > 1.5 || TRAITS[slot * Bubbles.TRAIT + 2] < 0.3) {
+                slot++;
+            }
+            double life = TRAITS[slot * Bubbles.TRAIT + 2];
+            float[] state = new float[CAP * Bubbles.STATE];
+            put(state, slot, 20, surface(light, 20, 20), 20, Bubbles.FLOATING);
+            light.placeBubbles(state);
+            int before = (int) Math.floor((life - 0.1) / STEP);
+            for (int k = 0; k < before; k++) {
+                run(light, STEP);
+            }
+            assertEquals(1, alive(light.bubbleState()), "still there a tenth of a second before " + life + " s");
+            for (int k = 0; k < 12; k++) {
+                run(light, STEP);
+            }
+            assertEquals(0, alive(light.bubbleState()), "burst a tenth of a second after");
+        }
+    }
+
+    @Test
+    void theirTraitsAreWater() {
+        // Rise as measured for air in tap water: about 2 cm/s at 0.1 mm, 29 at 1 mm, 23 at 3 mm.
+        assertEquals(0.022, Bubbles.rise(0.0001), 0.004);
+        assertEquals(0.29, Bubbles.rise(0.001), 0.03);
+        assertEquals(0.235, Bubbles.rise(0.003), 0.02);
+        assertEquals(0.00271, Bubbles.CAPILLARY, 0.00002);
+        // K₁ against its values: 1/x close in, 0.6019 at 1, 0.0402 at 3.
+        assertEquals(100, Bubbles.besselK1(0.01), 1);
+        assertEquals(0.6019, Bubbles.besselK1(1), 0.03);
+        assertEquals(0.0402, Bubbles.besselK1(3), 0.003);
+        // The pull goes as the cube of each radius: twice the size, 64 times the pull at the same distance.
+        assertEquals(64, Bubbles.pull(0.004, 0.004, 0.01) / Bubbles.pull(0.002, 0.002, 0.01), 1e-9);
+    }
+
+    @Test
+    void theTechniquesStagesLower() {
+        SurfaceTechnique.Grid grid = new SurfaceTechnique.Grid(N, N, N, 1, Caustics.MAP, CAP);
+        BubbleTechnique bubbles = new BubbleTechnique(grid, null, 1.2, 0.05, 60, new double[] {0, 1, 0});
+        assertTrue(bubbles.vertexSpirv().length > 0, "vertex stage");
+        assertTrue(bubbles.fragmentSpirv().length > 0, "fragment stage");
+    }
+
+    // --- the pool -----------------------------------------------------------------------------------------------
+
+    private static void run(Caustics light, double seconds) {
+        light.run(0, 1, 0, 1, null, CELL, seconds);
+    }
+
+    private static float[] traits() {
+        int[] words = Bubbles.traits(CAP, 1);
+        float[] out = new float[words.length];
+        for (int k = 0; k < out.length; k++) {
+            out[k] = Float.intBitsToFloat(words[k]);
+        }
+        return out;
+    }
+
+    private static double radius(int slot) {
+        return TRAITS[slot * Bubbles.TRAIT];
+    }
+
+    private static void put(float[] state, int slot, float x, float y, float z, float kind) {
+        state[slot * Bubbles.STATE] = x;
+        state[slot * Bubbles.STATE + 1] = y;
+        state[slot * Bubbles.STATE + 2] = z;
+        state[slot * Bubbles.STATE + 3] = kind;
+    }
+
+    private static int alive(float[] state) {
+        int n = 0;
+        for (int s = 0; s < state.length / Bubbles.STATE; s++) {
+            if (state[s * Bubbles.STATE + 3] > 0.5) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /** The smoothed surface's height at {@code (x, z)}, in nodes, as the bubbles read it. */
+    private static float surface(Caustics light, double x, double z) {
+        float[] h = light.surface();
+        int i = (int) Math.floor(x);
+        int k = (int) Math.floor(z);
+        double tx = x - i;
+        double tz = z - k;
+        double a = h[k * N + i] * (1 - tx) + h[k * N + i + 1] * tx;
+        double b = h[(k + 1) * N + i] * (1 - tx) + h[(k + 1) * N + i + 1] * tx;
+        return (float) (a * (1 - tz) + b * tz);
+    }
+
+    /**
+     * The clumps the living bubbles are in, bubbles touching to within half a millimetre being one clump; and in those of
+     * four or more, how far the larger half of each is from its middle (area-weighted), against the smaller half, each
+     * as a share of that clump's mean, pooled: under one when the large are in the middle. As {@code {ratio, clumps,
+     * bubbles in them}}.
+     */
+    private static double[] sorting(float[] state, int[] slots) {
+        int count = slots.length;
+        int[] root = new int[count];
+        for (int k = 0; k < count; k++) {
+            root[k] = k;
+        }
+        for (int ka = 0; ka < count; ka++) {
+            for (int kb = ka + 1; kb < count; kb++) {
+                int a = slots[ka];
+                int b = slots[kb];
+                if (state[a * Bubbles.STATE + 3] > 0.5 && state[b * Bubbles.STATE + 3] > 0.5) {
+                    double d = Math.hypot(state[a * Bubbles.STATE] - state[b * Bubbles.STATE],
+                            state[a * Bubbles.STATE + 2] - state[b * Bubbles.STATE + 2]) * CELL;
+                    if (d < radius(a) + radius(b) + 0.0005) {
+                        root[find(root, ka)] = find(root, kb);
+                    }
+                }
+            }
+        }
+        java.util.Map<Integer, java.util.List<Integer>> clumps = new java.util.HashMap<>();
+        for (int k = 0; k < count; k++) {
+            int s = slots[k];
+            if (state[s * Bubbles.STATE + 3] > 0.5) {
+                clumps.computeIfAbsent(find(root, k), c -> new java.util.ArrayList<>()).add(s);
+            }
+        }
+        double large = 0;
+        double small = 0;
+        int nl = 0;
+        int ns = 0;
+        int counted = 0;
+        int held = 0;
+        for (java.util.List<Integer> clump : clumps.values()) {
+            if (clump.size() < 4) {
+                continue;
+            }
+            counted++;
+            held += clump.size();
+            double cx = 0;
+            double cz = 0;
+            double area = 0;
+            for (int s : clump) {
+                double w = radius(s) * radius(s);
+                cx += w * state[s * Bubbles.STATE];
+                cz += w * state[s * Bubbles.STATE + 2];
+                area += w;
+            }
+            cx /= area;
+            cz /= area;
+            double[] radii = clump.stream().mapToDouble(BubblesTest::radius).sorted().toArray();
+            double median = radii[radii.length / 2];
+            double mean = 0;
+            for (int s : clump) {
+                mean += Math.hypot(state[s * Bubbles.STATE] - cx, state[s * Bubbles.STATE + 2] - cz);
+            }
+            mean /= clump.size();
+            for (int s : clump) {
+                double from = Math.hypot(state[s * Bubbles.STATE] - cx, state[s * Bubbles.STATE + 2] - cz) / mean;
+                if (radius(s) >= median) {
+                    large += from;
+                    nl++;
+                } else {
+                    small += from;
+                    ns++;
+                }
+            }
+        }
+        return new double[] {nl > 0 && ns > 0 ? (large / nl) / (small / ns) : 1, counted, held};
+    }
+
+    private static int find(int[] root, int s) {
+        while (root[s] != s) {
+            root[s] = root[root[s]];
+            s = root[s];
+        }
+        return s;
+    }
+
+    /**
+     * Still water a step after loading; with {@code striking} above zero, its top layer moving down at that many metres
+     * a second, as water falling onto it would.
+     */
+    private static ParticleSimulation3 water(GpuContext context, double striking) {
+        int inside = N - 3;
+        int count = inside * DEPTH * inside * PPC;
+        float[][] at = new float[3][count];
+        float[][] moving = new float[3][count];
+        Random random = new Random(1);
+        int p = 0;
+        for (int layer = 0; layer < inside; layer++) {
+            for (int row = 0; row < DEPTH; row++) {
+                for (int col = 0; col < inside; col++) {
+                    for (int s = 0; s < PPC; s++, p++) {
+                        at[0][p] = Flip3.WALL + col + ((s & 1) + 0.25f + 0.5f * random.nextFloat()) / 2;
+                        at[1][p] = Flip3.WALL + row + (((s >> 1) & 1) + 0.25f + 0.5f * random.nextFloat()) / 2;
+                        at[2][p] = Flip3.WALL + layer + (((s >> 2) & 1) + 0.25f + 0.5f * random.nextFloat()) / 2;
+                        if (row == DEPTH - 1) {
+                            moving[1][p] = (float) (-striking / CELL);
+                        }
+                    }
+                }
+            }
+        }
+        ParticleSimulation3 water = new ParticleSimulation3(
+                ParticleSimulation3.prepareWithSolid(context, N, N, N, count));
+        double gNodes = 9.81 / CELL;
+        double fall = Math.sqrt(2 * gNodes * DEPTH);
+        double dt = Flip3.stableStep(5 * fall * 5 * fall, 1, 2.5 * fall, 0.3);
+        float[] mass = new float[count];
+        java.util.Arrays.fill(mass, 1f / PPC);
+        water.load(at, moving, mass, Flip3.params(dt, 0, -gNodes, 0, 25 * fall * fall, 1));
+        water.solid(Solid.resting(0, 0, 0, 0, 0, 0), CELL);
+        water.advance(1);
+        return water;
+    }
+
+    /** The raft drawn from above to {@code path}, each bubble a circle shaded by its size: to look at, if asked. */
+    private static void picture(float[] state, int[] slots, String path) {
+        if (path == null) {
+            return;
+        }
+        int size = 800;
+        double scale = size / (0.2 / CELL);                    // 20 cm across
+        java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(size, size,
+                java.awt.image.BufferedImage.TYPE_INT_RGB);
+        java.awt.Graphics2D g = image.createGraphics();
+        g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setColor(new java.awt.Color(20, 40, 70));
+        g.fillRect(0, 0, size, size);
+        for (int s : slots) {
+            if (state[s * Bubbles.STATE + 3] > 0.5) {
+                double r = radius(s) / CELL * scale;
+                double x = (state[s * Bubbles.STATE] - 20) * scale + size / 2.0;
+                double z = (state[s * Bubbles.STATE + 2] - 20) * scale + size / 2.0;
+                float t = (float) Math.min(1, radius(s) / 0.008);
+                g.setColor(new java.awt.Color(0.4f + 0.6f * t, 0.9f - 0.5f * t, 1 - 0.8f * t));
+                g.draw(new java.awt.geom.Ellipse2D.Double(x - r, z - r, 2 * r, 2 * r));
+            }
+        }
+        try {
+            javax.imageio.ImageIO.write(image, "png", new java.io.File(path));
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+}

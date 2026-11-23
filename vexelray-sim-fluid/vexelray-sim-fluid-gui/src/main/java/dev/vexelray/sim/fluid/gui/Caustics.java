@@ -144,11 +144,19 @@ public final class Caustics implements AutoCloseable {
     private final ResidentBuffer blurred;
     private final ResidentBuffer shown;
     private final List<KernelHandle> kernels = new ArrayList<>();
-    /** The spray's particles, or null for none; and the counter its pick takes slots from. */
-    private final Spray.Source spray;
+    /** The fluid the bubbles come from, or null for none; and their buffers, all null with it. */
+    private final Bubbles.Source bubbles;
     private final ResidentBuffer counter;
+    private final ResidentBuffer state;
+    private final ResidentBuffer traits;
+    private final ResidentBuffer bubbleParams;
+    private final ResidentBuffer heads;
+    private final ResidentBuffer next;
+    private final DispatchSequence emptied;
     private final DispatchSequence sequence;
     private Completion last;
+    /** How many times the bubbles have been run: each run's dice differ. */
+    private int runs;
 
     /**
      * @param accelerator the simulation's, where {@code mass} is
@@ -160,10 +168,10 @@ public final class Caustics implements AutoCloseable {
         this(accelerator, mass, nx, ny, nz, restMass, map, photons, null);
     }
 
-    /** As above, and the spray picked from {@code spray}'s particles and kept after the light, if it is not null. */
+    /** As above, and the bubbles ({@link Bubbles}) made from and moved with {@code bubbles}' fluid, if it is not null. */
     Caustics(Accelerator accelerator, ResidentBuffer mass, int nx, int ny, int nz, double restMass, int map,
-             int photons, Spray.Source spray) {
-        this.spray = spray;
+             int photons, Bubbles.Source bubbles) {
+        this.bubbles = bubbles;
         this.accelerator = accelerator;
         this.nx = nx;
         this.ny = ny;
@@ -211,36 +219,87 @@ public final class Caustics implements AutoCloseable {
         DispatchSequence.Builder steps = accelerator.sequence()
                 .dispatch(grid, List.of(mass, blurred), nx * ny * nz)
                 .dispatch(surface, List.of(blurred, heights, shown, params), columns);
-        if (spray != null) {
-            // The spray, from the smoothed grid the picture draws, after the grid in what is kept.
-            int offset = words(nx, ny, nz, map);
-            counter = accelerator.allocate(I32, 1);
-            List<KernelColumn> pickColumns = new ArrayList<>(List.of(column("blurred", 0, F32, nx * ny * nz),
-                    column("counter", 1, I32, 1)));
-            for (int k = 0; k < Spray.PARTICLE.length; k++) {
-                pickColumns.add(column(Spray.PARTICLE[k], 2 + k, F32, spray.particles()));
-            }
-            pickColumns.add(column("shown", 9, F32, words()));
-            KernelHandle pick = register(Spray.pick(nx, ny, nz, spray.particles(), spray.cap(), restMass, offset),
-                    pickColumns);
-            KernelHandle clearCounter = register(clearKernel(), List.of(column("count", 0, I32, 1)));
-            KernelHandle publish = register(Spray.publish(spray.cap(), offset), List.of(
-                    column("counter", 0, I32, 1), column("shown", 1, F32, words())));
-            List<ResidentBuffer> pickBuffers = new ArrayList<>(List.of(blurred, counter));
-            pickBuffers.addAll(spray.buffers());
-            pickBuffers.add(shown);
-            steps.dispatch(clearCounter, List.of(counter), 1)
-                    .dispatch(pick, pickBuffers, spray.particles())
-                    .dispatch(publish, List.of(counter, shown), 1);
-        } else {
-            counter = null;
-        }
         // The solid's columns filled from the water's edge in, a column a pass, there and back, ending in heights.
         for (int pass = 0; pass < fillPasses(nx, nz); pass++) {
             steps.dispatch(fill, pass % 2 == 0 ? List.of(heights, smooth) : List.of(smooth, heights), columns);
         }
+        steps.dispatch(blur, List.of(heights, smooth), columns);
+        if (bubbles != null) {
+            // The bubbles, on the surface the light is traced from, kept after the light.
+            int cap = bubbles.cap();
+            int particles = bubbles.particles();
+            int nodes = nx * ny * nz;
+            counter = accelerator.allocate(I32, 1);
+            state = accelerator.allocate(F32, cap * Bubbles.STATE);
+            traits = accelerator.allocateReadout(F32, cap * Bubbles.TRAIT);
+            traits.poke(Bubbles.traits(cap, 1));
+            bubbleParams = accelerator.allocateReadout(F32, Bubbles.PARAMS);
+            heads = accelerator.allocate(I32, columns);
+            next = accelerator.allocate(I32, cap);
+            List<KernelColumn> spawnColumns = new ArrayList<>(List.of(column("smooth", 0, F32, columns),
+                    column("state", 1, F32, cap * Bubbles.STATE), column("traits", 2, F32, cap * Bubbles.TRAIT),
+                    column("counter", 3, I32, 1), column("bubbleParams", 4, F32, Bubbles.PARAMS)));
+            for (int k = 0; k < Bubbles.PARTICLE.length; k++) {
+                spawnColumns.add(column(Bubbles.PARTICLE[k], 5 + k, F32, particles));
+            }
+            KernelHandle spawn = register(Bubbles.spawn(nx, nz, particles, cap), spawnColumns);
+            KernelHandle move = register(Bubbles.move(nx, ny, nz, cap, 4, PARAM_WORDS - 1), List.of(
+                    column("smooth", 0, F32, columns), column("state", 1, F32, cap * Bubbles.STATE),
+                    column("traits", 2, F32, cap * Bubbles.TRAIT), column("bubbleParams", 3, F32, Bubbles.PARAMS),
+                    column("gu", 4, F32, nodes), column("gv", 5, F32, nodes), column("gw", 6, F32, nodes),
+                    column("params", 7, F32, PARAM_WORDS)));
+            KernelHandle clearHeads = register(clearKernel(), List.of(column("count", 0, I32, columns)));
+            KernelHandle insert = register(Bubbles.insert(nx, nz, cap), List.of(
+                    column("state", 0, F32, cap * Bubbles.STATE), column("heads", 1, I32, columns),
+                    column("next", 2, I32, cap)));
+            List<KernelColumn> pairColumns = List.of(
+                    column("state", 0, F32, cap * Bubbles.STATE), column("heads", 1, I32, columns),
+                    column("next", 2, I32, cap), column("traits", 3, F32, cap * Bubbles.TRAIT),
+                    column("bubbleParams", 4, F32, Bubbles.PARAMS));
+            KernelHandle pull = register(Bubbles.interact(nx, nz, cap, true), pairColumns);
+            KernelHandle separate = register(Bubbles.interact(nx, nz, cap, false), pairColumns);
+            KernelHandle apply = register(Bubbles.apply(nx, nz, cap), List.of(
+                    column("smooth", 0, F32, columns), column("state", 1, F32, cap * Bubbles.STATE),
+                    column("traits", 2, F32, cap * Bubbles.TRAIT), column("bubbleParams", 3, F32, Bubbles.PARAMS)));
+            KernelHandle publish = register(Bubbles.publish(cap, words(nx, ny, nz, map)), List.of(
+                    column("state", 0, F32, cap * Bubbles.STATE), column("traits", 1, F32, cap * Bubbles.TRAIT),
+                    column("bubbleParams", 2, F32, Bubbles.PARAMS), column("shown", 3, F32, words())));
+            List<ResidentBuffer> spawnBuffers = new ArrayList<>(List.of(smooth, state, traits, counter, bubbleParams));
+            spawnBuffers.addAll(bubbles.particleBuffers());
+            List<ResidentBuffer> moveBuffers = new ArrayList<>(List.of(smooth, state, traits, bubbleParams));
+            moveBuffers.addAll(bubbles.grid());
+            moveBuffers.add(params);
+            steps.dispatch(spawn, spawnBuffers, particles)
+                    .dispatch(move, moveBuffers, cap);
+            for (int pass = 0; pass < Bubbles.SUBSTEPS; pass++) {
+                steps.dispatch(clearHeads, List.of(heads), columns)
+                        .dispatch(insert, List.of(state, heads, next), cap)
+                        .dispatch(pull, List.of(state, heads, next, traits, bubbleParams), cap)
+                        .dispatch(apply, List.of(smooth, state, traits, bubbleParams), cap);
+                for (int again = 0; again < Bubbles.SEPARATIONS; again++) {
+                    steps.dispatch(separate, List.of(state, heads, next, traits, bubbleParams), cap)
+                            .dispatch(apply, List.of(smooth, state, traits, bubbleParams), cap);
+                }
+            }
+            steps.dispatch(publish, List.of(state, traits, bubbleParams, shown), cap);
+            KernelHandle empty = register(Bubbles.empty(cap * Bubbles.STATE),
+                    List.of(column("state", 0, F32, cap * Bubbles.STATE)));
+            KernelHandle clearCounter = register(clearKernel(), List.of(column("count", 0, I32, 1)));
+            emptied = accelerator.sequence()
+                    .dispatch(empty, List.of(state), cap * Bubbles.STATE)
+                    .dispatch(clearCounter, List.of(counter), 1)
+                    .build();
+            emptied.run().await();
+        } else {
+            counter = null;
+            state = null;
+            traits = null;
+            bubbleParams = null;
+            heads = null;
+            next = null;
+            emptied = null;
+        }
         sequence = steps
-                .dispatch(blur, List.of(heights, smooth), columns)
                 .dispatch(clear, List.of(counts), texels)
                 .dispatch(clearFaces, List.of(faceCounts), faceTexels)
                 .dispatch(clearWalls, List.of(wallCounts), wallTexels)
@@ -272,7 +331,7 @@ public final class Caustics implements AutoCloseable {
 
     /** The words this keeps a step in. */
     public int words() {
-        return words(nx, ny, nz, map) + (spray != null ? Spray.words(spray.cap()) : 0);
+        return words(nx, ny, nz, map) + (bubbles != null ? Bubbles.words(bubbles.cap()) : 0);
     }
 
     /** Texels along a side of the floor's map. */
@@ -280,9 +339,37 @@ public final class Caustics implements AutoCloseable {
         return map;
     }
 
-    /** How many drops of spray this keeps at most, after the light: none if it keeps none. */
-    public int spray() {
-        return spray != null ? spray.cap() : 0;
+    /** How many bubbles this keeps at most, after the light: none if it keeps none. */
+    public int bubbles() {
+        return bubbles != null ? bubbles.cap() : 0;
+    }
+
+    /** Every bubble gone, as when the water is put back still. Waits for the last run first. */
+    public void emptyBubbles() {
+        if (emptied == null) {
+            return;
+        }
+        if (last != null) {
+            last.await();
+        }
+        emptied.run().await();
+    }
+
+    /**
+     * As {@link #run(double, double, double, double, Solid, double)}, after {@code seconds} of the fluid's time: the
+     * bubbles made in it, moved through it, and burst in it. Zero moves none, which is what a light worked out again on a
+     * held world asks.
+     */
+    public void run(double sunX, double sunY, double sunZ, double dispersion, Solid solid, double metres,
+                    double seconds) {
+        if (bubbleParams != null) {
+            if (last != null) {
+                last.await();
+            }
+            bubbleParams.poke(new int[] {Float.floatToRawIntBits((float) seconds),
+                    Float.floatToRawIntBits((float) metres), Float.floatToRawIntBits(runs++ & 0xffffff), 0});
+        }
+        run(sunX, sunY, sunZ, dispersion, solid, metres);
     }
 
     /**
@@ -298,6 +385,10 @@ public final class Caustics implements AutoCloseable {
     public void run(double sunX, double sunY, double sunZ, double dispersion, Solid solid, double metres) {
         if (last != null) {
             last.await();
+        }
+        if (bubbleParams != null && runs == 0) {
+            // Bubbles that are never given time move nowhere, but are shown at the right size.
+            bubbleParams.poke(new int[] {0, Float.floatToRawIntBits((float) metres), 0, 0});
         }
         int[] words = new int[PARAM_WORDS];
         words[0] = Float.floatToRawIntBits((float) sunX);
@@ -368,20 +459,43 @@ public final class Caustics implements AutoCloseable {
     }
 
     /**
-     * The spray as the last run left it: the number of drops, then {@link Spray#DROP} words a drop for that many. A
-     * readback, for tests.
+     * The bubbles as the last run left them, as they are shown: {@link Bubbles#SHOWN} words a slot, {@code x, y, z} and
+     * the radius in nodes, zero for an empty slot. A readback, for tests.
      */
-    float[] drops() {
+    float[] shownBubbles() {
         if (last != null) {
             last.await();
         }
         int[] words = shown.read();
-        int offset = words(nx, ny, nz, map);
-        int count = (int) Float.intBitsToFloat(words[offset]);
-        float[] out = new float[1 + Spray.DROP * count];
-        out[0] = count;
-        for (int k = 1; k < out.length; k++) {
-            out[k] = Float.intBitsToFloat(words[offset + Spray.HEADER + k - 1]);
+        int offset = words(nx, ny, nz, map) + Bubbles.HEADER;
+        float[] out = new float[Bubbles.SHOWN * bubbles.cap()];
+        for (int k = 0; k < out.length; k++) {
+            out[k] = Float.intBitsToFloat(words[offset + k]);
+        }
+        return out;
+    }
+
+    /** The bubbles put where {@code values} has them, {@link Bubbles#STATE} floats a slot from the first: for tests. */
+    void placeBubbles(float[] values) {
+        if (last != null) {
+            last.await();
+        }
+        int[] words = new int[values.length];
+        for (int k = 0; k < words.length; k++) {
+            words[k] = Float.floatToRawIntBits(values[k]);
+        }
+        state.write(words);
+    }
+
+    /** The bubbles' state as the last run left it, {@link Bubbles#STATE} words a slot: a readback, for tests. */
+    float[] bubbleState() {
+        if (last != null) {
+            last.await();
+        }
+        int[] words = state.read();
+        float[] out = new float[words.length];
+        for (int k = 0; k < out.length; k++) {
+            out[k] = Float.intBitsToFloat(words[k]);
         }
         return out;
     }
@@ -404,8 +518,13 @@ public final class Caustics implements AutoCloseable {
         for (ResidentBuffer buffer : List.of(params, blurred, heights, smooth, counts, faceCounts, wallCounts, shown)) {
             buffer.close();
         }
-        if (counter != null) {
-            counter.close();
+        for (ResidentBuffer buffer : java.util.Arrays.asList(counter, state, traits, bubbleParams, heads, next)) {
+            if (buffer != null) {
+                buffer.close();
+            }
+        }
+        if (emptied != null) {
+            emptied.close();
         }
     }
 
@@ -919,7 +1038,7 @@ public final class Caustics implements AutoCloseable {
      * The solid as {@link Flip3#solid} encodes it, in nodes: its centre, the quaternion from its frame to the
      * world's, and its half extents.
      */
-    private record Box(Expr cx, Expr cy, Expr cz, Expr qx, Expr qy, Expr qz, Expr qw, Expr hx, Expr hy, Expr hz) {
+    record Box(Expr cx, Expr cy, Expr cz, Expr qx, Expr qy, Expr qz, Expr qw, Expr hx, Expr hy, Expr hz) {
 
         static Box load(Body b, Buffer param, int from) {
             Expr[] e = new Expr[10];

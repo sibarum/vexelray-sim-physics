@@ -1,0 +1,645 @@
+package dev.vexelray.sim.fluid.gui;
+
+import dev.supirvast.vastir.build.Body;
+import dev.supirvast.vastir.core.AtomicOp;
+import dev.supirvast.vastir.core.BinaryOp;
+import dev.supirvast.vastir.core.Buffer;
+import dev.supirvast.vastir.core.Expr;
+import dev.supirvast.vastir.core.Function;
+import dev.supirvast.vastir.core.LocalVar;
+import dev.supirvast.vastir.tools.ResidentBuffer;
+import dev.supirvast.vastir.type.Type;
+import dev.vexelray.sim.fluid.particle.Flip3;
+
+import java.util.List;
+import java.util.Random;
+
+import static dev.supirvast.vastir.build.Body.F32;
+import static dev.supirvast.vastir.build.Body.I32;
+import static dev.supirvast.vastir.build.Body.add;
+import static dev.supirvast.vastir.build.Body.and;
+import static dev.supirvast.vastir.build.Body.clamp;
+import static dev.supirvast.vastir.build.Body.div;
+import static dev.supirvast.vastir.build.Body.eq;
+import static dev.supirvast.vastir.build.Body.f;
+import static dev.supirvast.vastir.build.Body.floor;
+import static dev.supirvast.vastir.build.Body.gt;
+import static dev.supirvast.vastir.build.Body.i;
+import static dev.supirvast.vastir.build.Body.load;
+import static dev.supirvast.vastir.build.Body.lt;
+import static dev.supirvast.vastir.build.Body.max;
+import static dev.supirvast.vastir.build.Body.min;
+import static dev.supirvast.vastir.build.Body.mix;
+import static dev.supirvast.vastir.build.Body.mul;
+import static dev.supirvast.vastir.build.Body.neg;
+import static dev.supirvast.vastir.build.Body.not;
+import static dev.supirvast.vastir.build.Body.sqrt;
+import static dev.supirvast.vastir.build.Body.sub;
+import static dev.supirvast.vastir.build.Body.toFloat;
+import static dev.supirvast.vastir.build.Body.toInt;
+import static dev.supirvast.vastir.build.Body.v;
+
+/**
+ * Air the water has trapped, as bubbles: made where water strikes water fast, rising through it at their own speed, then
+ * floating on the surface, where they draw together into rafts and burst. Each is a particle of its own, beside the
+ * fluid's, moved on the device each time the light is worked out ({@link Caustics}) and kept after it in the same
+ * buffer, so a picture of the surface and its bubbles are of one step. The bubbles move with the water; the water does
+ * not feel them.
+ *
+ * <p>It is the diffuse-particle model of Ihmsen, Akinci, Akinci and Teschner, <i>Unified spray, foam and air bubbles
+ * for particle-based fluids</i> (The Visual Computer, 2012): air is entrained where the flow says it is, and what is
+ * entrained is not simulated as fluid but carried by it, each by the physics of its own kind. Here the kinds are a
+ * bubble under the surface and one on it, and the second is given what that paper leaves out, the capillary attraction
+ * that gathers floating bubbles into rafts.
+ *
+ * <h2>Made</h2>
+ *
+ * A fluid particle at the surface, within {@link #BAND} below it, moving faster than {@link #SLOW}, entrains air at a
+ * rate rising to {@link #RATE} a second at {@link #FAST}: water striking water, a jet plunging, a sheet falling back. The
+ * bubble is made where the particle is, held under the surface, in a slot taken round a ring of {@link #CAP}: when the
+ * ring is full the oldest is overwritten.
+ *
+ * <h2>Sized</h2>
+ *
+ * Each slot's radius is drawn once, from a log-normal of median {@link #MEDIAN} and spread {@link #SPREAD}, held between
+ * {@link #SMALLEST} and {@link #LARGEST}: what a splash leaves is a range of sizes, not one. What follows from a radius
+ * is worked out with it, on the host ({@link #traits}): its rise, its lifetime, and how deep it dimples the surface.
+ *
+ * <h2>Rising</h2>
+ *
+ * A bubble's inertia is negligible against the water's drag, so it moves at the water's velocity (the grid's, read
+ * where it is) plus its terminal rise. The rise is Stokes's for a rigid sphere ({@code 2gR²/9ν}, tap water's surface
+ * being contaminated enough to hold a small bubble rigid) blended into Mendelson's wave analogy
+ * ({@code √(2.14σ/ρd + 0.505gd)}) for the larger ones: about 2 cm/s at a tenth of a millimetre, 29 cm/s at one, and
+ * 23 cm/s at three, as measured. At the surface it floats.
+ *
+ * <h2>Floating</h2>
+ *
+ * A floating bubble is held at the surface, its centre on it, and carried by the water just under it. It weighs nothing,
+ * so its buoyancy, the weight of the water its lower half displaces, is held by the surface pulled down around it: a
+ * meniscus whose depth, at the capillary length {@code ℓc = √(σ/ρg)} (2.7 mm for water), is {@code q = R³/3ℓc²}. Two such
+ * dimples draw each other together, the Cheerios effect: with a force
+ *
+ * <pre>F = 2πσ · q₁ q₂ · K₁(d/ℓc) / ℓc</pre>
+ *
+ * between bubbles {@code d} apart (Vella and Mahadevan, <i>The "Cheerios effect"</i>, Am. J. Phys. 73, 2005; Kralchevsky
+ * and Nagayama for the linearised meniscus). It goes as the cube of each radius, so a large pair draws far harder than a
+ * small one: the large gather at a raft's middle and the small are left at its rim, which is the sorting rafts of mixed
+ * bubbles show. The pull is resisted by the water's drag, {@code 6πμR}, and with no inertia worth keeping a bubble moves
+ * at the speed that balances them. Touching bubbles are pushed apart until they only touch, so they pack. Both are
+ * worked in {@link #SUBSTEPS} passes a step, among the bubbles a node's cell or one beside it holds: past a node, two
+ * centimetres, eight capillary lengths, the pull is nothing.
+ *
+ * <h2>Bursting</h2>
+ *
+ * A floating bubble's film drains until it breaks. When is a matter of chance, so each slot draws its lifetime once, an
+ * exponential of mean {@link #LIFE} at the median radius, shorter for a larger bubble, whose larger cap drains sooner.
+ * A bubble the solid takes in, or left out of the water, is gone at once.
+ *
+ * <h2>Where</h2>
+ *
+ * After the light ({@link Caustics#words}): {@link #HEADER} words, the first the number of slots as a float, then
+ * {@link #SHOWN} words a slot, {@code x, y, z} in nodes and its radius in nodes, the radius zero for an empty slot.
+ */
+public final class Bubbles {
+
+    /** How many bubbles there are at most: the ring of slots, a power of two. */
+    public static final int CAP = 16384;
+
+    /** The words before the bubbles: their number, then padding to a whole four. */
+    static final int HEADER = 4;
+
+    /** The words a bubble takes where it is shown: where, in nodes, and its radius in nodes. */
+    static final int SHOWN = 4;
+
+    /** The words a bubble's state takes: {@code x, y, z} in nodes, its kind, its age on the surface, a move, spare. */
+    static final int STATE = 8;
+
+    /** The words a slot's traits take: radius in metres, rise in metres a second, lifetime in seconds, meniscus. */
+    static final int TRAIT = 4;
+
+    /** The run's parameters: the seconds since the last, a node in metres, the run's count, spare. */
+    static final int PARAMS = 4;
+
+    /** The passes a step the floating bubbles draw together and are pushed apart in. */
+    static final int SUBSTEPS = 4;
+
+    /** The separating passes after each pull: enough that a raft the pull packs is left only touching. */
+    static final int SEPARATIONS = 8;
+
+    static final float EMPTY = 0;
+    static final float RISING = 1;
+    static final float FLOATING = 2;
+
+    /** Water's surface tension, density and viscosity, and gravity, in SI. */
+    static final double SIGMA = 0.072;
+    static final double RHO = 1000;
+    static final double MU = 1.0e-3;
+    static final double NU = MU / RHO;
+    static final double G = 9.81;
+    /** The capillary length, {@code √(σ/ρg)}: past a few of it the surface has forgotten a dimple. */
+    static final double CAPILLARY = Math.sqrt(SIGMA / (RHO * G));
+
+    /** The radii: a log-normal's median and spread, and where it is cut, in metres. */
+    static final double MEDIAN = 0.003;
+    static final double SPREAD = 0.6;
+    static final double SMALLEST = 0.0008;
+    static final double LARGEST = 0.012;
+
+    /**
+     * A floating bubble's mean lifetime at the median radius, in seconds: tap water's, whose surfactants slow a film's
+     * draining to tens of seconds where clean water's breaks in a few. Long enough for a raft to sort itself.
+     */
+    static final double LIFE = 20;
+
+    /** The speeds at which a surface particle starts to entrain air, and entrains it fully, in metres a second. */
+    static final double SLOW = 0.4;
+    static final double FAST = 2.0;
+    /** How many bubbles a surface particle makes a second at {@link #FAST}. */
+    static final double RATE = 40;
+    /** How far under the surface a particle entrains air, in metres; and how far over it, a crest's. */
+    static final double BAND = 0.02;
+    static final double OVER = 0.005;
+
+    /**
+     * The furthest the pull moves a floating bubble in a pass, in metres: about 5 cm/s at four passes a step. Held,
+     * because the contact can only push back a large bubble pulled into a small one by the small one's share, and an
+     * unheld pull from a large pair crushes what is between them.
+     */
+    static final double STRIDE = 0.0002;
+
+    private Bubbles() {
+    }
+
+    /** The words the bubbles of {@code cap} slots take after the light: none for none. */
+    public static int words(int cap) {
+        return cap > 0 ? HEADER + SHOWN * cap : 0;
+    }
+
+    /**
+     * The fluid the bubbles come from and move with, its own buffers, read where they are.
+     *
+     * @param x,y,z      where each particle is, in nodes
+     * @param u,v,w      how it moves, in nodes a second
+     * @param m          its mass: a slot with none is empty
+     * @param gu,gv,gw   the grid's velocity at each node, in nodes a second
+     * @param particles  how many particle slots
+     * @param cap        how many bubbles, a power of two
+     */
+    public record Source(ResidentBuffer x, ResidentBuffer y, ResidentBuffer z, ResidentBuffer u, ResidentBuffer v,
+                         ResidentBuffer w, ResidentBuffer m, ResidentBuffer gu, ResidentBuffer gv, ResidentBuffer gw,
+                         int particles, int cap) {
+
+        public Source {
+            if (cap <= 0 || Integer.bitCount(cap) != 1) {
+                throw new IllegalArgumentException("the bubbles' slots are a ring, a power of two: " + cap);
+            }
+        }
+
+        List<ResidentBuffer> particleBuffers() {
+            return List.of(x, y, z, u, v, w, m);
+        }
+
+        List<ResidentBuffer> grid() {
+            return List.of(gu, gv, gw);
+        }
+    }
+
+    /** The names the particle buffers are bound by, in {@link Source#particleBuffers} order. */
+    static final String[] PARTICLE = {"x", "y", "z", "u", "v", "w", "m"};
+
+    // --- on the host ---------------------------------------------------------------------------------------------
+
+    /** A bubble's terminal rise through still water, in metres a second: Stokes's, blended into Mendelson's. */
+    static double rise(double radius) {
+        double stokes = 2 * G * radius * radius / (9 * NU);
+        double d = 2 * radius;
+        double wave = Math.sqrt(2.14 * SIGMA / (RHO * d) + 0.505 * G * d);
+        return 1 / Math.sqrt(1 / (stokes * stokes) + 1 / (wave * wave));
+    }
+
+    /** How deep a floating bubble dimples the surface around it: {@code R³/3ℓc²}, in metres. */
+    static double meniscus(double radius) {
+        return radius * radius * radius / (3 * CAPILLARY * CAPILLARY);
+    }
+
+    /** The capillary pull between two floating bubbles {@code d} metres apart, in newtons. */
+    static double pull(double r1, double r2, double d) {
+        double x = d / CAPILLARY;
+        return 2 * Math.PI * SIGMA * meniscus(r1) * meniscus(r2) * besselK1(x) / CAPILLARY;
+    }
+
+    /** {@code K₁(x)}, near enough: {@code 1/x} close in, {@code √(π/2x)·e^−x} far out, and between them smoothly. */
+    static double besselK1(double x) {
+        return Math.exp(-x) * Math.sqrt(1 + Math.PI * x / 2) / x;
+    }
+
+    /**
+     * Each slot's traits, drawn once: {@link #TRAIT} words a slot, its radius, rise, lifetime and meniscus, as float
+     * bits ready to be written.
+     */
+    static int[] traits(int cap, long seed) {
+        Random random = new Random(seed);
+        int[] words = new int[cap * TRAIT];
+        for (int s = 0; s < cap; s++) {
+            double r = MEDIAN * Math.exp(SPREAD * random.nextGaussian());
+            r = Math.max(SMALLEST, Math.min(LARGEST, r));
+            double mean = LIFE * Math.sqrt(MEDIAN / r);
+            double life = -mean * Math.log(1 - random.nextDouble());
+            double[] t = {r, rise(r), life, meniscus(r)};
+            for (int k = 0; k < TRAIT; k++) {
+                words[s * TRAIT + k] = Float.floatToRawIntBits((float) t[k]);
+            }
+        }
+        return words;
+    }
+
+    // --- on the device -------------------------------------------------------------------------------------------
+
+    /**
+     * One invocation a fluid particle: if it entrains air, a bubble made where it is, in the next slot round the ring.
+     * Bindings: the surface's heights {@code smooth} (0), the bubbles' {@code state} (1), the slots' {@code traits} (2),
+     * the ring's {@code counter} (3), the run's {@code bubbleParams} (4), the particles ({@link #PARTICLE}, 5 to 11).
+     */
+    static Function spawn(int nx, int nz, int particles, int cap) {
+        Buffer smooth = new Buffer("smooth", 0, F32);
+        Buffer state = new Buffer("state", 1, F32);
+        Buffer traits = new Buffer("traits", 2, F32);
+        Buffer counter = new Buffer("counter", 3, I32);
+        Buffer param = new Buffer("bubbleParams", 4, F32);
+        Buffer[] p = new Buffer[PARTICLE.length];
+        for (int k = 0; k < p.length; k++) {
+            p[k] = new Buffer(PARTICLE[k], 5 + k, F32);
+        }
+        Body b = new Body();
+        LocalVar c = b.let("c", new Expr.InvocationId());
+        b.when(and(lt(v(c), i(particles)), gt(load(p[6], v(c)), f(0))), t -> {
+            LocalVar dt = t.let("dt", load(param, i(0)));
+            LocalVar metres = t.let("metres", load(param, i(1)));
+            LocalVar x = t.let("x", load(p[0], v(c)));
+            LocalVar y = t.let("y", load(p[1], v(c)));
+            LocalVar z = t.let("z", load(p[2], v(c)));
+            LocalVar h = t.let("h", height(t, "h", smooth, v(x), v(z), nx, nz));
+            LocalVar below = t.let("below", mul(sub(v(h), v(y)), v(metres)));
+            Expr pu = load(p[3], v(c));
+            Expr pv = load(p[4], v(c));
+            Expr pw = load(p[5], v(c));
+            LocalVar speed = t.let("speed", mul(sqrt(add(add(mul(pu, pu), mul(pv, pv)), mul(pw, pw))), v(metres)));
+            t.when(and(and(gt(v(below), f(-OVER)), lt(v(below), f(BAND))), gt(v(speed), f(SLOW))), s -> {
+                LocalVar chance = s.let("chance", mul(mul(f(RATE), v(dt)),
+                        clamp(div(sub(v(speed), f(SLOW)), f(FAST - SLOW)), f(0), f(1))));
+                LocalVar roll = s.let("roll", hash01(s, "roll", v(c), toInt(load(param, i(2)))));
+                s.when(lt(v(roll), v(chance)), r -> {
+                    LocalVar taken = r.fetchAtomic("taken", AtomicOp.ADD, counter, i(0), i(1));
+                    LocalVar slot = r.let("slot", bitAnd(v(taken), i(cap - 1)));
+                    LocalVar base = r.let("base", mul(v(slot), i(STATE)));
+                    LocalVar radius = r.let("radius", div(load(traits, mul(v(slot), i(TRAIT))), v(metres)));
+                    r.store(state, v(base), v(x));
+                    r.store(state, add(v(base), i(1)), min(v(y), sub(v(h), v(radius))));
+                    r.store(state, add(v(base), i(2)), v(z));
+                    r.store(state, add(v(base), i(3)), f(RISING));
+                    r.store(state, add(v(base), i(4)), f(0));
+                    r.store(state, add(v(base), i(5)), f(0));
+                    r.store(state, add(v(base), i(6)), f(0));
+                });
+            });
+        });
+        return new Function("bubblesSpawn", new Type.FunctionType(Type.VOID, List.of()), b.finish());
+    }
+
+    /**
+     * One invocation a slot: a rising bubble carried by the water and its rise, floating once it reaches the surface; a
+     * floating one carried by the water under it, held on the surface, older, and gone at its lifetime; and either gone
+     * inside the solid. Bindings: {@code smooth} (0), {@code state} (1), {@code traits} (2), {@code bubbleParams} (3),
+     * the grid's velocity {@code gu, gv, gw} (4 to 6), the light's {@code params} with the solid (7).
+     */
+    static Function move(int nx, int ny, int nz, int cap, int solidFrom, int hasSolid) {
+        Buffer smooth = new Buffer("smooth", 0, F32);
+        Buffer state = new Buffer("state", 1, F32);
+        Buffer traits = new Buffer("traits", 2, F32);
+        Buffer param = new Buffer("bubbleParams", 3, F32);
+        Buffer[] g = {new Buffer("gu", 4, F32), new Buffer("gv", 5, F32), new Buffer("gw", 6, F32)};
+        Buffer light = new Buffer("params", 7, F32);
+        Body b = new Body();
+        LocalVar s = b.let("s", new Expr.InvocationId());
+        b.when(lt(v(s), i(cap)), t -> {
+            LocalVar base = t.let("base", mul(v(s), i(STATE)));
+            LocalVar kind = t.let("kind", load(state, add(v(base), i(3))));
+            t.when(gt(v(kind), f(0.5)), u -> {
+                LocalVar dt = u.let("dt", load(param, i(0)));
+                LocalVar metres = u.let("metres", load(param, i(1)));
+                LocalVar tb = u.let("tb", mul(v(s), i(TRAIT)));
+                LocalVar radius = u.let("radius", div(load(traits, v(tb)), v(metres)));
+                LocalVar rise = u.let("rise", div(load(traits, add(v(tb), i(1))), v(metres)));
+                LocalVar life = u.let("life", load(traits, add(v(tb), i(2))));
+                LocalVar x = u.let("x", load(state, v(base)));
+                LocalVar y = u.let("y", load(state, add(v(base), i(1))));
+                LocalVar z = u.let("z", load(state, add(v(base), i(2))));
+                LocalVar age = u.let("age", load(state, add(v(base), i(4))));
+                LocalVar h = u.let("h", height(u, "h", smooth, v(x), v(z), nx, nz));
+                LocalVar floating = u.let("floating", gt(v(kind), f(1.5)));
+                // The water where the bubble is, or just under the surface for one floating on it.
+                LocalVar at = u.let("at", v(y));
+                u.when(v(floating), w -> w.set(at, sub(v(h), f(0.75))));
+                Expr[] flow = new Expr[3];
+                for (int k = 0; k < 3; k++) {
+                    flow[k] = v(u.let("flow" + k, trilinear(u, "g" + k, g[k], v(x), v(at), v(z), nx, ny, nz)));
+                }
+                u.set(x, add(v(x), mul(flow[0], v(dt))));
+                u.set(z, add(v(z), mul(flow[2], v(dt))));
+                u.when(not(v(floating)), w -> {
+                    w.set(y, add(v(y), mul(add(flow[1], v(rise)), v(dt))));
+                    w.when(not(lt(v(y), v(h))), r -> r.set(kind, f(FLOATING)));
+                });
+                walls(u, x, z, radius, nx, nz);
+                LocalVar top = u.let("top", height(u, "top", smooth, v(x), v(z), nx, nz));
+                u.when(gt(v(kind), f(1.5)), w -> {
+                    w.set(y, v(top));
+                    w.set(age, add(v(age), v(dt)));
+                    w.when(gt(v(age), v(life)), r -> r.set(kind, f(EMPTY)));
+                });
+                // Under the floor, or where the solid is: gone.
+                u.when(lt(v(y), f(Flip3.WALL)), w -> w.set(kind, f(EMPTY)));
+                Caustics.Box box = Caustics.Box.load(u, light, solidFrom);
+                u.when(and(gt(load(light, i(hasSolid)), f(0.5)), box.contains(u, "in", v(x), v(y), v(z), 0)),
+                        w -> w.set(kind, f(EMPTY)));
+                u.store(state, v(base), v(x));
+                u.store(state, add(v(base), i(1)), v(y));
+                u.store(state, add(v(base), i(2)), v(z));
+                u.store(state, add(v(base), i(3)), v(kind));
+                u.store(state, add(v(base), i(4)), v(age));
+            });
+        });
+        return new Function("bubblesMove", new Type.FunctionType(Type.VOID, List.of()), b.finish());
+    }
+
+    /**
+     * One invocation a slot: a floating bubble put at the head of its cell's list, a cell a node's column. Each list
+     * holds a slot as its index plus one, and ends at zero. Bindings: {@code state} (0), {@code heads} (1), {@code next}
+     * (2).
+     */
+    static Function insert(int nx, int nz, int cap) {
+        Buffer state = new Buffer("state", 0, F32);
+        Buffer heads = new Buffer("heads", 1, I32);
+        Buffer next = new Buffer("next", 2, I32);
+        Body b = new Body();
+        LocalVar s = b.let("s", new Expr.InvocationId());
+        b.when(lt(v(s), i(cap)), t -> {
+            LocalVar base = t.let("base", mul(v(s), i(STATE)));
+            t.when(gt(load(state, add(v(base), i(3))), f(1.5)), u -> {
+                LocalVar cell = u.let("cell", cell(load(state, v(base)), load(state, add(v(base), i(2))), nx, nz));
+                LocalVar was = u.fetchAtomic("was", AtomicOp.EXCHANGE, heads, v(cell), add(v(s), i(1)));
+                u.store(next, v(s), v(was));
+            });
+        });
+        return new Function("bubblesInsert", new Type.FunctionType(Type.VOID, List.of()), b.finish());
+    }
+
+    /**
+     * One invocation a slot: for a floating bubble, its move from every floating bubble in its cell and the eight
+     * around it. Pulling, the capillary pull of each it does not touch, at the speed the water's drag lets it, closing at
+     * most half the gap to each, and held to {@link #STRIDE} in all. Separating, every overlap pushed
+     * out, each of the two giving way inversely to its drag: the contact, which holds whatever the pull, as a
+     * constraint. Written beside its state, so every bubble
+     * reads where the others were. Bindings: {@code state} (0), {@code heads} (1), {@code next} (2), {@code traits} (3),
+     * {@code bubbleParams} (4).
+     */
+    static Function interact(int nx, int nz, int cap, boolean pulling) {
+        Buffer state = new Buffer("state", 0, F32);
+        Buffer heads = new Buffer("heads", 1, I32);
+        Buffer next = new Buffer("next", 2, I32);
+        Buffer traits = new Buffer("traits", 3, F32);
+        Buffer param = new Buffer("bubbleParams", 4, F32);
+        Body b = new Body();
+        LocalVar s = b.let("s", new Expr.InvocationId());
+        b.when(lt(v(s), i(cap)), t -> {
+            LocalVar base = t.let("base", mul(v(s), i(STATE)));
+            t.when(gt(load(state, add(v(base), i(3))), f(1.5)), u -> {
+                LocalVar metres = u.let("metres", load(param, i(1)));
+                LocalVar dt = u.let("dt", div(load(param, i(0)), f(SUBSTEPS)));
+                LocalVar x = u.let("x", load(state, v(base)));
+                LocalVar z = u.let("z", load(state, add(v(base), i(2))));
+                LocalVar ri = u.let("ri", load(traits, mul(v(s), i(TRAIT))));
+                LocalVar qi = u.let("qi", load(traits, add(mul(v(s), i(TRAIT)), i(3))));
+                // Metres a second for each newton: a sphere's drag in water, 6πμR.
+                LocalVar mobility = u.let("mobility", div(f(1), mul(f(6 * Math.PI * MU), v(ri))));
+                LocalVar pullX = u.let("pullX", f(0));
+                LocalVar pullZ = u.let("pullZ", f(0));
+                LocalVar pushX = u.let("pushX", f(0));
+                LocalVar pushZ = u.let("pushZ", f(0));
+
+                LocalVar col = u.let("col", floor(clamp(v(x), f(0), f(nx - 1.001))));
+                LocalVar row = u.let("row", floor(clamp(v(z), f(0), f(nz - 1.001))));
+                for (int dz = -1; dz <= 1; dz++) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        String n = "n" + (dx + 1) + (dz + 1);
+                        Expr cx = add(v(col), f(dx));
+                        Expr cz = add(v(row), f(dz));
+                        Expr within = and(and(not(lt(cx, f(0))), lt(cx, f(nx))), and(not(lt(cz, f(0))), lt(cz, f(nz))));
+                        u.when(within, w -> {
+                            LocalVar j = w.let(n + "j", load(heads, toInt(add(mul(cz, f(nx)), cx))));
+                            w.loop(gt(v(j), i(0)), l -> {
+                                LocalVar other = l.let(n + "o", sub(v(j), i(1)));
+                                LocalVar ob = l.let(n + "ob", mul(v(other), i(STATE)));
+                                l.when(not(eq(v(other), v(s))), o -> {
+                                    LocalVar ddx = o.let(n + "dx", mul(sub(load(state, v(ob)), v(x)), v(metres)));
+                                    LocalVar ddz = o.let(n + "dz",
+                                            mul(sub(load(state, add(v(ob), i(2))), v(z)), v(metres)));
+                                    LocalVar d = o.let(n + "d",
+                                            add(sqrt(add(mul(v(ddx), v(ddx)), mul(v(ddz), v(ddz)))), f(1e-7)));
+                                    LocalVar rj = o.let(n + "rj", load(traits, mul(v(other), i(TRAIT))));
+                                    LocalVar qj = o.let(n + "qj", load(traits, add(mul(v(other), i(TRAIT)), i(3))));
+                                    // F = 2πσ q₁q₂ K₁(d/ℓc)/ℓc, with K₁(x) ≈ e^−x √(1 + πx/2) / x.
+                                    LocalVar kx = o.let(n + "kx", div(v(d), f(CAPILLARY)));
+                                    LocalVar k1 = o.let(n + "k1", div(mul(Expr.MathCall.exp(neg(v(kx))),
+                                            sqrt(add(f(1), mul(f(Math.PI / 2), v(kx))))), v(kx)));
+                                    LocalVar force = o.let(n + "f", div(mul(mul(f(2 * Math.PI * SIGMA),
+                                            mul(v(qi), v(qj))), v(k1)), f(CAPILLARY)));
+                                    // Apart, the pull, closing at most half the gap this pass, so a pair meets and
+                                    // stops; touching, the contact carries it, and only the overlap is pushed out.
+                                    LocalVar gap = o.let(n + "gap", sub(v(d), add(v(ri), v(rj))));
+                                    if (pulling) {
+                                        o.when(gt(v(gap), f(0)), p -> {
+                                            LocalVar step = p.let(n + "step", min(
+                                                    mul(mul(v(force), v(mobility)), v(dt)), mul(f(0.5), v(gap))));
+                                            p.set(pullX, add(v(pullX), div(mul(v(step), v(ddx)), v(d))));
+                                            p.set(pullZ, add(v(pullZ), div(mul(v(step), v(ddz)), v(d))));
+                                        });
+                                    } else {
+                                        o.when(lt(v(gap), f(0)), p -> {
+                                            // The push between them is equal and opposite, so each gives way as
+                                            // the water lets it, inversely to its drag: this one by rj / (ri + rj).
+                                            LocalVar share = p.let(n + "share", div(v(rj), add(v(ri), v(rj))));
+                                            p.set(pushX, add(v(pushX), div(mul(mul(v(share), v(gap)), v(ddx)), v(d))));
+                                            p.set(pushZ, add(v(pushZ), div(mul(mul(v(share), v(gap)), v(ddz)), v(d))));
+                                        });
+                                    }
+                                });
+                                l.set(j, load(next, v(other)));
+                            });
+                        });
+                    }
+                }
+                LocalVar most = u.let("most", min(f(STRIDE), mul(f(0.25), v(ri))));
+                LocalVar pull = u.let("pull", hold(u, "pull", pullX, pullZ, v(most)));
+                LocalVar push = u.let("push", hold(u, "push", pushX, pushZ, v(ri)));
+                u.store(state, add(v(base), i(5)),
+                        div(add(mul(v(pullX), v(pull)), mul(v(pushX), v(push))), v(metres)));
+                u.store(state, add(v(base), i(6)),
+                        div(add(mul(v(pullZ), v(pull)), mul(v(pushZ), v(push))), v(metres)));
+            });
+        });
+        return new Function(pulling ? "bubblesPull" : "bubblesSeparate", new Type.FunctionType(Type.VOID, List.of()), b.finish());
+    }
+
+    /**
+     * One invocation a slot: a floating bubble moved by what {@link #interact} worked out, inside the walls, on the
+     * surface where it now is. Bindings: {@code smooth} (0), {@code state} (1), {@code traits} (2), {@code bubbleParams}
+     * (3).
+     */
+    static Function apply(int nx, int nz, int cap) {
+        Buffer smooth = new Buffer("smooth", 0, F32);
+        Buffer state = new Buffer("state", 1, F32);
+        Buffer traits = new Buffer("traits", 2, F32);
+        Buffer param = new Buffer("bubbleParams", 3, F32);
+        Body b = new Body();
+        LocalVar s = b.let("s", new Expr.InvocationId());
+        b.when(lt(v(s), i(cap)), t -> {
+            LocalVar base = t.let("base", mul(v(s), i(STATE)));
+            t.when(gt(load(state, add(v(base), i(3))), f(1.5)), u -> {
+                LocalVar radius = u.let("radius", div(load(traits, mul(v(s), i(TRAIT))), load(param, i(1))));
+                LocalVar x = u.let("x", add(load(state, v(base)), load(state, add(v(base), i(5)))));
+                LocalVar z = u.let("z", add(load(state, add(v(base), i(2))), load(state, add(v(base), i(6)))));
+                walls(u, x, z, radius, nx, nz);
+                u.store(state, v(base), v(x));
+                u.store(state, add(v(base), i(1)), height(u, "h", smooth, v(x), v(z), nx, nz));
+                u.store(state, add(v(base), i(2)), v(z));
+            });
+        });
+        return new Function("bubblesApply", new Type.FunctionType(Type.VOID, List.of()), b.finish());
+    }
+
+    /**
+     * One invocation a slot: where it is shown, after {@code offset} words of {@code shown}: {@code x, y, z} and its
+     * radius in nodes, or a radius of zero for an empty slot; and the first, the number of slots. Bindings:
+     * {@code state} (0), {@code traits} (1), {@code bubbleParams} (2), {@code shown} (3).
+     */
+    static Function publish(int cap, int offset) {
+        Buffer state = new Buffer("state", 0, F32);
+        Buffer traits = new Buffer("traits", 1, F32);
+        Buffer param = new Buffer("bubbleParams", 2, F32);
+        Buffer shown = new Buffer("shown", 3, F32);
+        Body b = new Body();
+        LocalVar s = b.let("s", new Expr.InvocationId());
+        b.when(lt(v(s), i(cap)), t -> {
+            t.when(eq(v(s), i(0)), u -> u.store(shown, i(offset), f(cap)));
+            LocalVar base = t.let("base", mul(v(s), i(STATE)));
+            LocalVar to = t.let("to", add(i(offset + HEADER), mul(v(s), i(SHOWN))));
+            LocalVar radius = t.let("radius", f(0));
+            t.when(gt(load(state, add(v(base), i(3))), f(0.5)),
+                    u -> u.set(radius, div(load(traits, mul(v(s), i(TRAIT))), load(param, i(1)))));
+            for (int k = 0; k < 3; k++) {
+                t.store(shown, add(v(to), i(k)), load(state, add(v(base), i(k))));
+            }
+            t.store(shown, add(v(to), i(3)), v(radius));
+        });
+        return new Function("bubblesPublish", new Type.FunctionType(Type.VOID, List.of()), b.finish());
+    }
+
+    /** One invocation a word: {@code state} (0) emptied, every slot with it. */
+    static Function empty(int words) {
+        Buffer state = new Buffer("state", 0, F32);
+        Body b = new Body();
+        LocalVar c = b.let("c", new Expr.InvocationId());
+        b.when(lt(v(c), i(words)), t -> t.store(state, v(c), f(0)));
+        return new Function("bubblesEmpty", new Type.FunctionType(Type.VOID, List.of()), b.finish());
+    }
+
+    // --- pieces ------------------------------------------------------------------------------------------------------
+
+    /** The surface's height at {@code (x, z)}, in nodes: the smoothed columns' heights, bilinear. */
+    private static Expr height(Body b, String name, Buffer smooth, Expr x, Expr z, int nx, int nz) {
+        LocalVar cx = b.let(name + "cx", clamp(x, f(0), f(nx - 1.001)));
+        LocalVar cz = b.let(name + "cz", clamp(z, f(0), f(nz - 1.001)));
+        LocalVar x0 = b.let(name + "x0", floor(v(cx)));
+        LocalVar z0 = b.let(name + "z0", floor(v(cz)));
+        LocalVar tx = b.let(name + "tx", sub(v(cx), v(x0)));
+        LocalVar tz = b.let(name + "tz", sub(v(cz), v(z0)));
+        Expr[][] h = new Expr[2][2];
+        for (int a = 0; a < 2; a++) {
+            for (int d = 0; d < 2; d++) {
+                h[a][d] = load(smooth, toInt(add(mul(add(v(z0), f(d)), f(nx)), add(v(x0), f(a)))));
+            }
+        }
+        return mix(mix(h[0][0], h[1][0], v(tx)), mix(h[0][1], h[1][1], v(tx)), v(tz));
+    }
+
+    /** A node field at {@code (x, y, z)}, trilinear, the point held inside the grid. */
+    private static Expr trilinear(Body b, String name, Buffer grid, Expr x, Expr y, Expr z, int nx, int ny, int nz) {
+        LocalVar cx = b.let(name + "cx", clamp(x, f(0), f(nx - 1.001)));
+        LocalVar cy = b.let(name + "cy", clamp(y, f(0), f(ny - 1.001)));
+        LocalVar cz = b.let(name + "cz", clamp(z, f(0), f(nz - 1.001)));
+        LocalVar x0 = b.let(name + "x0", floor(v(cx)));
+        LocalVar y0 = b.let(name + "y0", floor(v(cy)));
+        LocalVar z0 = b.let(name + "z0", floor(v(cz)));
+        LocalVar tx = b.let(name + "tx", sub(v(cx), v(x0)));
+        LocalVar ty = b.let(name + "ty", sub(v(cy), v(y0)));
+        LocalVar tz = b.let(name + "tz", sub(v(cz), v(z0)));
+        Expr[][][] node = new Expr[2][2][2];
+        for (int a = 0; a < 2; a++) {
+            for (int d = 0; d < 2; d++) {
+                for (int e = 0; e < 2; e++) {
+                    Expr at = add(mul(add(mul(add(v(z0), f(e)), f(ny)), add(v(y0), f(d))), f(nx)), add(v(x0), f(a)));
+                    node[a][d][e] = load(grid, toInt(at));
+                }
+            }
+        }
+        return mix(
+                mix(mix(node[0][0][0], node[1][0][0], v(tx)), mix(node[0][1][0], node[1][1][0], v(tx)), v(ty)),
+                mix(mix(node[0][0][1], node[1][0][1], v(tx)), mix(node[0][1][1], node[1][1][1], v(tx)), v(ty)),
+                v(tz));
+    }
+
+    /** The cell, a node's column, that {@code (x, z)} is in: held inside the grid. */
+    private static Expr cell(Expr x, Expr z, int nx, int nz) {
+        Expr col = floor(clamp(x, f(0), f(nx - 1.001)));
+        Expr row = floor(clamp(z, f(0), f(nz - 1.001)));
+        return toInt(add(mul(row, f(nx)), col));
+    }
+
+    /** {@code (x, z)} held a radius in from the pool's walls. */
+    private static void walls(Body b, LocalVar x, LocalVar z, LocalVar radius, int nx, int nz) {
+        b.set(x, clamp(v(x), add(f(Flip3.WALL), v(radius)), sub(f(nx - 1 - Flip3.WALL), v(radius))));
+        b.set(z, clamp(v(z), add(f(Flip3.WALL), v(radius)), sub(f(nz - 1 - Flip3.WALL), v(radius))));
+    }
+
+    /** The factor that holds the move {@code (x, z)} to at most {@code most}: 1 when it is within it already. */
+    private static Expr hold(Body b, String name, LocalVar x, LocalVar z, Expr most) {
+        LocalVar length = b.let(name + "len", sqrt(add(mul(v(x), v(x)), mul(v(z), v(z)))));
+        return min(f(1), div(most, max(v(length), f(1e-12))));
+    }
+
+    /** A number in {@code [0, 1)} from two integers, by an integer hash: a roll of the dice the same each time. */
+    static Expr hash01(Body b, String name, Expr a, Expr c) {
+        LocalVar h = b.let(name + "h", add(add(mul(a, i(1664525)), mul(c, i(1013904223))), i(12345)));
+        for (int round = 0; round < 3; round++) {
+            b.set(h, bitXor(v(h), bitAnd(shiftRight(v(h), i(16)), i(0xffff))));
+            if (round < 2) {
+                b.set(h, mul(v(h), i(0x45d9f3b)));
+            }
+        }
+        return div(toFloat(bitAnd(v(h), i(0xffffff))), f(16777216));
+    }
+
+    private static Expr bitAnd(Expr a, Expr b) {
+        return new Expr.Binary(BinaryOp.BIT_AND, a, b);
+    }
+
+    private static Expr bitXor(Expr a, Expr b) {
+        return new Expr.Binary(BinaryOp.BIT_XOR, a, b);
+    }
+
+    private static Expr shiftRight(Expr a, Expr b) {
+        return new Expr.Binary(BinaryOp.SHIFT_RIGHT, a, b);
+    }
+}
