@@ -24,7 +24,7 @@ cannot be fixed from here at all.
         4%. It rounds the water's edges by about a node and thins a sheet one node thick toward the iso level; the dam
         break's thin spread still shows whole at 40³, but a finer splash would lose its finest drops. It runs only where
         `Caustics` does, which every 3D picture of the demos is.
-      - **Bubbles** (`Bubbles`, `BubbleTechnique`, 2026-11-23, in place of the spray's drops): air entrained where a
+      - **Bubbles** (`Bubbles`, `BubbleTechnique`, 2026-11-23): air entrained where a
         surface particle plunges down through it faster than `Bubbles.SLOW`, a log-normal of radii, rising at Stokes's and Mendelson's
         terminal speed with the grid's flow, floating on the smoothed surface, drawn together by the capillary pull
         (`F = 2πσ q₁q₂ K₁(d/ℓc)/ℓc`), kept only touching by a contact solve, gathering into clumps, climbing the
@@ -74,25 +74,13 @@ cannot be fixed from here at all.
         - *The water does not feel them*, and they are not in the light, its reflections, or the floor's caustics.
         - *Only the coupled demo draws them.* The fluid demo's 3D run (`BoxRun`) would need `caustics(..., Bubbles.CAP)`,
           the bubbles in its `Grid`, and a `BubbleTechnique` in its view.
-        - *Spray is drawn as a fog* (`Spray`, `SprayOptics`, `SprayTechnique`, 2026-11-23): each particle where the
-          march's smoothed mass is under a quarter of rest is splatted onto the grid as how much it hides,
-          `(3Q/4)·V/r`, and which way it flies, and drawn in 96 slices back to front against the view's depth,
-          Beer–Lambert, lit by the sun's light scattered once and the sky. `SprayOpticsTest` holds the optics to fog's
-          measured extinction (Kunkel 1984) and to the bounds energy and breakup set on the drops; `SprayTest` holds
-          the splat and the slab to Beer–Lambert. What is open:
-          - *The amount of spray is the grid's.* `SprayConvergenceTest` (`-Pphysics`): the same splash throws 2.2 times
-            as much at 64 nodes as at 40, and very little at either, 0.01% and 0.03% of the water at most at once. Its
-            bound is a factor of three until that converges; then two.
-          - *A film is taken for spray*: water left on the box's top, too thin for the surface, shows as a white haze
-            where it should look wet. Ihmsen's neighbour count would tell a film (many neighbours, in a plane) from spray.
-          - *It costs the world about ten points*: 68–69% of real time against 74–78%, the slices sharing the device
-            with the steps. Fewer slices, or slices only over where there is spray, would win most of it back.
-          - *Light scattered once only*, so thick spray is too grey; *no shadow on itself, none cast* on the water or
-            floor (stage two); the scattering is Henyey–Greenstein, *no rainbow and no glory* (stage three, from the
-            drops' size and water's three indices, peaks at 42.4° red and 41.0° blue).
-          - *The fog is the step's, not the frame's*: moving it on to the frame's time by its velocity would smooth it.
-          - *The drops' size is chosen, not simulated* (`SprayOptics.DROP`, half a millimetre unless the energy says
-            larger), and `Q`'s blend between 1 and 2 is a guess at where in the bracket the truth is.
+      - **Thrown water is not drawn** (the fog went 2026-11-25, the drops before it): particles thrown clear are too light
+        on the grid to reach the surface's half of rest, so they vanish. The plan is particles of varying size: resolved
+        water splits (half its mass to a free slot) where it is stirred, and touching particles even out their masses and
+        become one where together they fit under the largest; water thrown clear and fine becomes a parcel, one slot
+        standing for many drops of a radius (`Breakup.dropRadius`), flying with drag at that radius and drawn as its
+        drops, down to about a pixel, blended into the water's surface. Objects carving their volume from the water is
+        set aside until this works.
       - **The columns at the walls and under a solid are filled, not found.** Their crossing is the grid's (less mass
         beside a wall, so a groove a node and a half deep) or the solid's underside, either of which focused light into
         stripes; `Caustics` fills them from the water further in (`fillKernel`, about half the grid's width of passes).
