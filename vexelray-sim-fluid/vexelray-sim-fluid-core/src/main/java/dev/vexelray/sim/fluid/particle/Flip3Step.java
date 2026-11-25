@@ -32,6 +32,7 @@ public final class Flip3Step implements Buffered {
     private final List<Pass> lodTarget;
     private final List<Pass> solidLoad;
     private final List<Pass> sort;
+    private final List<Pass> sizes;
 
     /** A step over an {@code nx × ny × nz} grid of nodes and a fixed number of particles, without surface tension. */
     public Flip3Step(int nx, int ny, int nz, int particles) {
@@ -73,6 +74,20 @@ public final class Flip3Step implements Buffered {
      */
     public Flip3Step(int nx, int ny, int nz, int particles, boolean tension, boolean plastic, boolean solid,
                      boolean sorted) {
+        this(nx, ny, nz, particles, tension, plastic, solid, sorted, false);
+    }
+
+    /**
+     * As above, and with {@code sizes}, the passes of {@link Sizes}: particles that split where the water is stirred and
+     * come back together where it is calm ({@link #sizes}). Their parameters are {@code sizeParams}
+     * ({@link Sizes#params}), which the caller writes. Not with {@code plastic}, nor with the level of detail; see
+     * {@link Sizes}.
+     */
+    public Flip3Step(int nx, int ny, int nz, int particles, boolean tension, boolean plastic, boolean solid,
+                     boolean sorted, boolean sizes) {
+        if (sizes && plastic) {
+            throw new IllegalArgumentException("particles of varying size are not for a plastic step");
+        }
         if (particles < 1) {
             throw new IllegalArgumentException("a step needs particles, got " + particles);
         }
@@ -198,6 +213,12 @@ public final class Flip3Step implements Buffered {
         } else {
             sort = List.of();
         }
+        if (sizes) {
+            Sizes.buffers(buffers, nodes, particles);
+            this.sizes = Sizes.passes(nx, ny, nz, particles);
+        } else {
+            this.sizes = List.of();
+        }
         lodTarget = List.of(new Pass("lodTarget", Flip3.lodTarget(particles / Flip3.GROUP), Flip3.TARGET_BUFFERS,
                 List.of(Flip3.TARGET_NAMES), Math.max(1, particles / Flip3.GROUP)));
         lod = List.of(new Pass("lod", Flip3.lod(nx, ny, nz, particles / Flip3.GROUP), Flip3.LOD_BUFFERS,
@@ -231,6 +252,14 @@ public final class Flip3Step implements Buffered {
      */
     public List<Pass> sort() {
         return sort;
+    }
+
+    /**
+     * With {@code sizes}, a call of {@link Sizes}: the stirred split into free slots, then calm particles that touch even
+     * out and merge. Run it between steps; without, none.
+     */
+    public List<Pass> sizes() {
+        return sizes;
     }
 
     /** One step: clear, scatter, the tension's passes if it has them, grid, advect. */

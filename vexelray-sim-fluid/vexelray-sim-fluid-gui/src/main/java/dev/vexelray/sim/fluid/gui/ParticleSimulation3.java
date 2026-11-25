@@ -12,6 +12,7 @@ import dev.vexelray.sim.fluid.particle.Flip3;
 import dev.vexelray.sim.fluid.particle.Flip3Step;
 import dev.vexelray.sim.fluid.particle.Plastic3;
 import dev.vexelray.sim.fluid.particle.Scatter;
+import dev.vexelray.sim.fluid.particle.Sizes;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -35,6 +36,7 @@ public final class ParticleSimulation3 implements AutoCloseable {
     private final Flip3Step step;
     private final boolean tension;
     private final boolean plastic;
+    private final boolean sizes;
     private final Accelerator accelerator;
     private final PassRunner runner;
     /** The level of detail's target and then its passes, as one list. */
@@ -47,6 +49,13 @@ public final class ParticleSimulation3 implements AutoCloseable {
     static final int SORT_EVERY = 256;
     /** Steps since the last sort. */
     private int sinceSort;
+    /**
+     * How often a simulation with particles of varying size ({@link Sizes}) splits its stirred water and brings its calm
+     * water back together, in steps.
+     */
+    public static final int SIZES_EVERY = 16;
+    /** Steps since the sizes were last seen to. */
+    private int sinceSizes;
     /** Whether steps have been submitted since the last wait for them: {@link #solid} writes where they read. */
     private boolean stepsInFlight;
     /** The smallest mass a particle was loaded with: what a particle that is not being thinned out holds at least. */
@@ -64,16 +73,18 @@ public final class ParticleSimulation3 implements AutoCloseable {
         private final Flip3Step step;
         private final boolean tension;
         private final boolean plastic;
+        private final boolean sizes;
         private final Accelerator accelerator;
         private final PassRunner runner;
         private final List<Pass> lod;
         private boolean taken;
 
-        private Prepared(Flip3Step step, boolean tension, boolean plastic, Accelerator accelerator, PassRunner runner,
-                         List<Pass> lod) {
+        private Prepared(Flip3Step step, boolean tension, boolean plastic, boolean sizes, Accelerator accelerator,
+                         PassRunner runner, List<Pass> lod) {
             this.step = step;
             this.tension = tension;
             this.plastic = plastic;
+            this.sizes = sizes;
             this.accelerator = accelerator;
             this.runner = runner;
             this.lod = lod;
@@ -144,18 +155,28 @@ public final class ParticleSimulation3 implements AutoCloseable {
      * which the fluid tells what it did ({@link #load}). Water, with no surface tension and no plastic.
      */
     public static Prepared prepareWithSolid(GpuContext context, int nx, int ny, int nz, int particles) {
-        return prepare(Accelerator.on(context), nx, ny, nz, particles, false, false, true);
+        return prepareWithSolid(context, nx, ny, nz, particles, false);
+    }
+
+    /**
+     * As above, and with particles of varying size if {@code sizes} ({@link Sizes}): water that splits where it is stirred
+     * and comes back together where it is calm, every {@link #SIZES_EVERY} steps. {@code particles} is then the slots,
+     * which {@link #load} fills with the water and leaves the rest empty, with no mass, for splits to take; and the
+     * sizes' parameters are {@link #sizes(int[])}'s.
+     */
+    public static Prepared prepareWithSolid(GpuContext context, int nx, int ny, int nz, int particles, boolean sizes) {
+        return prepare(Accelerator.on(context), nx, ny, nz, particles, false, false, true, sizes);
     }
 
     private static Prepared prepare(Accelerator accelerator, int nx, int ny, int nz, int particles, boolean tension,
                                     boolean plastic) {
-        return prepare(accelerator, nx, ny, nz, particles, tension, plastic, false);
+        return prepare(accelerator, nx, ny, nz, particles, tension, plastic, false, false);
     }
 
     private static Prepared prepare(Accelerator accelerator, int nx, int ny, int nz, int particles, boolean tension,
-                                    boolean plastic, boolean solid) {
+                                    boolean plastic, boolean solid, boolean sizes) {
         // Water with a solid in it is the coupled kind, which runs long and stirred, and uses no level of detail: sorted.
-        Flip3Step step = new Flip3Step(nx, ny, nz, particles, tension, plastic, solid, solid);
+        Flip3Step step = new Flip3Step(nx, ny, nz, particles, tension, plastic, solid, solid, sizes);
         PassRunner runner = PassRunner.gpu(accelerator, step, Scatter.WORKGROUP, Scatter.SUBGROUP);
         List<Pass> lod = new ArrayList<>(step.lodTarget());
         lod.addAll(step.lod());
@@ -167,7 +188,10 @@ public final class ParticleSimulation3 implements AutoCloseable {
         if (!step.sort().isEmpty()) {
             runner.prepare(step.sort());
         }
-        return new Prepared(step, tension, plastic, accelerator, runner, List.copyOf(lod));
+        if (sizes) {
+            runner.prepare(step.sizes());
+        }
+        return new Prepared(step, tension, plastic, sizes, accelerator, runner, List.copyOf(lod));
     }
 
     /**
@@ -215,6 +239,7 @@ public final class ParticleSimulation3 implements AutoCloseable {
         accelerator = prepared.accelerator;
         tension = prepared.tension;
         plastic = prepared.plastic;
+        sizes = prepared.sizes;
         step = prepared.step;
         runner = prepared.runner;
         lod = prepared.lod;
@@ -306,6 +331,18 @@ public final class ParticleSimulation3 implements AutoCloseable {
         steps = 0;
     }
 
+    /**
+     * The parameters of the particles' sizes ({@link Sizes#params}), from the next call of them on.
+     *
+     * @throws IllegalStateException if the simulation was made without them
+     */
+    public void sizes(int[] params) {
+        if (!sizes) {
+            throw new IllegalStateException("this simulation was made without particles of varying size");
+        }
+        runner.write("sizeParams", params);
+    }
+
     /** Replaces the parameters without touching the particles. */
     public void params(int[] params) {
         runner.write("params", params);
@@ -328,6 +365,10 @@ public final class ParticleSimulation3 implements AutoCloseable {
                 runner.run(step.sort());
                 sinceSort = 0;
             }
+            if (sizes && ++sinceSizes >= SIZES_EVERY) {
+                runner.run(step.sizes());
+                sinceSizes = 0;
+            }
         }
         stepsInFlight |= count > 0;
     }
@@ -349,7 +390,8 @@ public final class ParticleSimulation3 implements AutoCloseable {
     public float[] compression() {
         float[] volume = read("j");
         float[] mass = read("m");
-        float floor = 0.5f * nominalMass;
+        // With particles of varying size, a small one is as real a share of the water as a large one.
+        float floor = sizes ? Float.MIN_VALUE : 0.5f * nominalMass;
         int kept = 0;
         for (float m : mass) {
             if (m >= floor) {
@@ -367,6 +409,14 @@ public final class ParticleSimulation3 implements AutoCloseable {
             }
         }
         return out;
+    }
+
+    /**
+     * One of the particles' fields ({@code x}, {@code m}, {@code c01}, any of {@link Flip3Step}'s), every slot's. A
+     * readback, like {@link #grid}.
+     */
+    public float[] particles(String field) {
+        return read(field);
     }
 
     /** {@code {u, v, w}} of every particle. A readback, like {@link #grid}. */

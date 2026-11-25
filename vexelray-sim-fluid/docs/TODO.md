@@ -75,12 +75,25 @@ cannot be fixed from here at all.
         - *Only the coupled demo draws them.* The fluid demo's 3D run (`BoxRun`) would need `caustics(..., Bubbles.CAP)`,
           the bubbles in its `Grid`, and a `BubbleTechnique` in its view.
       - **Thrown water is not drawn** (the fog went 2026-11-25, the drops before it): particles thrown clear are too light
-        on the grid to reach the surface's half of rest, so they vanish. The plan is particles of varying size: resolved
-        water splits (half its mass to a free slot) where it is stirred, and touching particles even out their masses and
-        become one where together they fit under the largest; water thrown clear and fine becomes a parcel, one slot
-        standing for many drops of a radius (`Breakup.dropRadius`), flying with drag at that radius and drawn as its
-        drops, down to about a pixel, blended into the water's surface. Objects carving their volume from the water is
-        set aside until this works.
+        on the grid to reach the surface's half of rest, so they vanish. The plan is particles of varying size, then
+        parcels, then drawing them. Done (2026-11-25): **particles of varying size** (`Sizes`, `Flip3Step`'s `sizes`,
+        `ParticleSimulation3.prepareWithSolid(..., true)`, a call every `SIZES_EVERY` = 16 steps): stirred water
+        (`|D|`, the symmetric part of `C`, over `split`) halves into a free slot, down to the smallest; calm water
+        (under `calm`) that touches evens out and becomes one where together it fits under the largest. Mass, momentum,
+        the centre of mass and `Σ m·J` are kept on every call (`SizesTest`, CPU and GPU). `SplashSizesTest`
+        (`-Pphysics`): still water's `|D|` stays under 2/s, a box dropped from 35 cm stirs it to 10–19/s; at a split of
+        8/s and calm under 3/s the impact splits 153k particles to 223k within 0.1 s, most straight to an eighth, and
+        they are back to 158k, all near the largest, by 0.7 s, with the mass exact. Left:
+        - *Not in the demos yet*: neither demo makes its water with sizes, nor has the slots to spare (twice the water).
+        - *What it costs is not measured*: the splash test's 10.3 s against 9.2 s both run the passes.
+        - *About 3% too many particles stay* after a splash: pairs between half and the largest even out and never fit
+          together (1.5 of the largest is two of 0.75). A trio merging, or evening toward whole multiples, would end it.
+        - *Flying water is calm*: a particle alone in the air has a `C` near zero, so drops that touch in flight merge.
+          Parcels are for that: next, water thrown clear and fine becomes one slot standing for many drops of a radius
+          (`Breakup.dropRadius`), flying with drag at that radius, not merging until it lands; then drawn as its drops,
+          down to about a pixel, blended into the water's surface.
+        - *Not with `Plastic3` or the level of detail* (`Flip3Step` refuses the first; the second keeps slots by group).
+        - *Objects carving their volume* from the water is set aside until this works.
       - **The columns at the walls and under a solid are filled, not found.** Their crossing is the grid's (less mass
         beside a wall, so a groove a node and a half deep) or the solid's underside, either of which focused light into
         stripes; `Caustics` fills them from the water further in (`fillKernel`, about half the grid's width of passes).
