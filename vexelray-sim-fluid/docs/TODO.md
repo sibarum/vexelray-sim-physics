@@ -88,10 +88,23 @@ cannot be fixed from here at all.
         - *What it costs is not measured*: the splash test's 10.3 s against 9.2 s both run the passes.
         - *About 3% too many particles stay* after a splash: pairs between half and the largest even out and never fit
           together (1.5 of the largest is two of 0.75). A trio merging, or evening toward whole multiples, would end it.
-        - *Flying water is calm*: a particle alone in the air has a `C` near zero, so drops that touch in flight merge.
-          Parcels are for that: next, water thrown clear and fine becomes one slot standing for many drops of a radius
-          (`Breakup.dropRadius`), flying with drag at that radius, not merging until it lands; then drawn as its drops,
-          down to about a pixel, blended into the water's surface.
+        **Parcels** (2026-11-25, `Sizes.withParcels`, `Sizes.fly`): water thrown clear (grid mass under `thin` of rest,
+        or under `fine` once broken to the smallest) becomes one slot standing for many drops of `Breakup.dropRadius`,
+        its mass in `pm` and its `m` zero, so the step skips it. It flies with gravity and Schiller–Naumann drag at its
+        drops' radius, spreads, splits in two past `widest`, and lands as water in the grid's water (`land`), at a wall,
+        or against the solid. `SizesTest` holds the flight, the drag (0.1 mm drops lose a third of 5 m/s in 16 ms,
+        2 mm keep 99%), the landing and a parcel's split. In the splash (thin 0.15, fine 0.45, land 0.6, the demo's 10%
+        cohesion) up to about 600 parcels fly at once around 0.6 s, a twentieth of a percent of the water, and all but one
+        or two have landed by 1.5 s, with the mass exact. Left:
+        - *Next: drawing them*, as their drops, down to about a pixel, blended into the water's surface.
+        - *Thrown clear is judged by the grid's mass alone*: at `thin` alone (0.15) this splash throws nothing, since its
+          split water stays in sheets; `fine` is what finds it. Ihmsen's neighbour count, or the particle's motion away
+          from the surface, would say "thrown" more surely.
+        - *The drops are mostly rain's largest* (4.5 mm): the splash's water moves at a third of a metre a second, which
+          breaks no finer. A real box drop throws finer spray at the edges than a 2.56 cm grid resolves.
+        - *One or two parcels linger under the box*, where the water parts from its underside and the grid holds less;
+          they land against the solid, are thrown again, and flicker.
+        - *Parcels' drops part by a guessed rate* (`spread`, 0.05 of the distance flown): not from the breakup.
         - *Not with `Plastic3` or the level of detail* (`Flip3Step` refuses the first; the second keeps slots by group).
         - *Objects carving their volume* from the water is set aside until this works.
       - **The columns at the walls and under a solid are filled, not found.** Their crossing is the grid's (less mass

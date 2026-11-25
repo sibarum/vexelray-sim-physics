@@ -234,6 +234,174 @@ class SizesTest {
         }
     }
 
+    // --- parcels ------------------------------------------------------------------------------------------------
+
+    private static final double CELL = 0.025;
+    private static final double DT = 0.001;
+    private static final int EVERY = 16;
+    private static final double G = 9.81 / CELL;
+    /** The pool the parcels land in: rest density in every node up to this height, nothing over it. */
+    private static final int POOL = 4;
+
+    /** A rig of empty slots over a pool on the grid, with gravity, and parcels on. */
+    private static void pool(Rig rig) {
+        float[] gm = new float[N * N * N];
+        for (int k = 0; k < N; k++) {
+            for (int j = 0; j <= POOL; j++) {
+                for (int i = 0; i < N; i++) {
+                    gm[(k * N + j) * N + i] = (float) RHO0;
+                }
+            }
+        }
+        rig.write("gm", bits(gm));
+        rig.write("params", Flip3.params(DT, 0, -G, 0, 100, RHO0));
+        rig.write("sizeParams", Sizes.withParcels(Sizes.params(M, M / 8, SPLIT, CALM, 0.5, RHO0), CELL, EVERY, 0.15,
+                0.4, 0.05, 0.5));
+        float[] ones = new float[SLOTS];
+        Arrays.fill(ones, 1);
+        rig.write("j", bits(ones));
+    }
+
+    /** One slot's fields set: position, velocity, water mass, and parcel mass, drop radius and spread. */
+    private static void put(Rig rig, int slot, float[] at, float[] velocity, float m, float pm, float drop,
+                            float spread) {
+        String[][] named = {{"x", "y", "z"}, {"u", "v", "w"}};
+        for (int a = 0; a < 3; a++) {
+            set(rig, named[0][a], slot, at[a]);
+            set(rig, named[1][a], slot, velocity[a]);
+        }
+        set(rig, "m", slot, m);
+        set(rig, "pm", slot, pm);
+        set(rig, "drop", slot, drop);
+        set(rig, "spread", slot, spread);
+    }
+
+    private static void set(Rig rig, String field, int slot, float value) {
+        float[] all = floats(rig.read(field));
+        all[slot] = value;
+        rig.write(field, bits(all));
+    }
+
+    private static float get(Rig rig, String field, int slot) {
+        return floats(rig.read(field))[slot];
+    }
+
+    /**
+     * Water alone in the air is thrown clear: a parcel of its mass, its drops a splash's. It falls, slower than it would
+     * in a vacuum, and lands in the pool as water again, with all its mass.
+     */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    void waterThrownClearFliesAsAParcelAndLandsAsWater(Backend backend) {
+        Flip3Step step = step();
+        try (Rig rig = Rig.on(backend, step)) {
+            pool(rig);
+            float startY = 8;
+            put(rig, 0, new float[] {6, startY, 6}, new float[] {0, 0, 0}, M, 0, 0, 0);
+            rig.run(step.sizes());
+            assertEquals(0, get(rig, "m", 0), 0, "thrown clear, its water is a parcel's");
+            assertEquals(M, get(rig, "pm", 0), 0, "with all its mass");
+            assertEquals(Breakup.LARGEST, get(rig, "drop", 0), 1e-9, "at rest, it breaks no finer than rain's drops");
+            int calls = 0;
+            double vacuum = 0;
+            while (sum(rig, "pm") > 0 && calls < 200) {
+                float before = get(rig, "v", 0);
+                rig.run(step.sizes());
+                calls++;
+                vacuum = before - G * DT * EVERY;
+                if (get(rig, "pm", 0) > 0) {
+                    assertTrue(get(rig, "v", 0) > vacuum, "the air holds it back: " + get(rig, "v", 0) + " against "
+                            + vacuum + " in a vacuum");
+                }
+            }
+            System.out.printf("%s: a parcel fell %.1f nodes in %d calls and landed at %.2f, %.2f nodes a second%n",
+                    backend, startY - get(rig, "y", 0), calls, get(rig, "y", 0), get(rig, "v", 0));
+            // It may have spread wide enough on the way down to split, and lands as more than one.
+            assertEquals(0, sum(rig, "pm"), 0, "it landed");
+            assertEquals(M, sum(rig, "m"), 1e-7, "as water, all of it");
+            assertTrue(get(rig, "y", 0) < POOL + 1 && get(rig, "y", 0) > POOL - 1, "in the pool's surface: "
+                    + get(rig, "y", 0));
+        }
+    }
+
+    private static double sum(Rig rig, String field) {
+        double out = 0;
+        for (float value : floats(rig.read(field))) {
+            out += value;
+        }
+        return out;
+    }
+
+    /** Fine drops slow in air far faster than coarse ones: a tenth of a millimetre's Stokes time is about 0.12 s. */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    void fineDropsSlowFasterThanCoarse(Backend backend) {
+        Flip3Step step = step();
+        try (Rig rig = Rig.on(backend, step)) {
+            pool(rig);
+            float speed = 200;
+            put(rig, 0, new float[] {3, 9, 4}, new float[] {speed, 0, 0}, 0, M, 0.1e-3f, 0.1f);
+            put(rig, 1, new float[] {3, 9, 8}, new float[] {speed, 0, 0}, 0, M, 2e-3f, 0.1f);
+            rig.run(step.sizes());
+            float fine = get(rig, "u", 0);
+            float coarse = get(rig, "u", 1);
+            System.out.printf("%s: after %.0f ms at 5 m/s, 0.1 mm drops at %.2f m/s, 2 mm at %.2f m/s%n", backend,
+                    1000 * DT * EVERY, fine * CELL, coarse * CELL);
+            assertTrue(fine < 0.75 * speed, "a tenth of a millimetre loses a quarter or more: " + fine);
+            assertTrue(coarse > 0.98 * speed, "two millimetres keep nearly all of their speed: " + coarse);
+        }
+    }
+
+    /** A parcel spread wider than the widest splits in two, each half its mass and half its spread, keeping its momentum. */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    void aWideParcelSplitsInTwoKeepingItsMomentum(Backend backend) {
+        Flip3Step step = step();
+        try (Rig rig = Rig.on(backend, step)) {
+            pool(rig);
+            put(rig, 0, new float[] {6, 9, 6}, new float[] {40, 20, -10}, 0, M, 1e-3f, 0.8f);
+            Totals before = parcels(rig);
+            // The split happens before the flight; a flight of a nanosecond, so the drag takes none of its momentum.
+            rig.write("params", Flip3.params(1e-9, 0, 0, 0, 100, RHO0));
+            rig.write("sizeParams", Sizes.withParcels(Sizes.params(M, M / 8, SPLIT, CALM, 0.5, RHO0), CELL, 1, 0.15,
+                    0.4, 0.05, 0.5));
+            rig.run(step.sizes());
+            Totals after = parcels(rig);
+            assertEquals(2, after.active, "two parcels");
+            assertEquals(before.mass, after.mass, 1e-7, "of the one's mass");
+            for (int a = 0; a < 3; a++) {
+                assertEquals(before.momentum[a], after.momentum[a], 1e-4, "and its momentum " + a);
+            }
+            float[] spread = floats(rig.read("spread"));
+            float[] pm = floats(rig.read("pm"));
+            for (int k = 0; k < SLOTS; k++) {
+                if (pm[k] > 0) {
+                    assertEquals(M / 2, pm[k], 1e-8, "each half the mass");
+                    assertEquals(0.4f, spread[k], 1e-5, "and half the spread");
+                }
+            }
+        }
+    }
+
+    /** The parcels' totals, as {@link #totals} has the water's. */
+    private static Totals parcels(Rig rig) {
+        float[] pm = floats(rig.read("pm"));
+        float[][] vel = {floats(rig.read("u")), floats(rig.read("v")), floats(rig.read("w"))};
+        int active = 0;
+        double mass = 0;
+        double[] momentum = new double[3];
+        for (int k = 0; k < SLOTS; k++) {
+            if (pm[k] > 0) {
+                active++;
+                mass += pm[k];
+                for (int a = 0; a < 3; a++) {
+                    momentum[a] += pm[k] * vel[a][k];
+                }
+            }
+        }
+        return new Totals(active, mass, momentum, new double[3], 0, 0, 0);
+    }
+
     /** Water stirred between calm and splitting neither splits nor joins; nor does stirred water join. */
     @ParameterizedTest
     @EnumSource(Backend.class)

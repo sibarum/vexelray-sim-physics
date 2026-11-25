@@ -78,13 +78,27 @@ import static dev.supirvast.vastir.build.Body.v;
  *
  * <p>A call runs {@link #ROUNDS} rounds of choosing and pairing, since not every choice is returned.
  *
+ * <h2>Parcels</h2>
+ *
+ * <p>Water thrown clear is no longer the grid's to move: a slot of it becomes a <b>parcel</b>, one slot standing for
+ * many drops of one radius ({@link #PARCEL}: its mass {@code pm}, its drops' radius, its spread). Its {@code m} is zero,
+ * so the step's scatter and gather skip it as they skip an empty slot, and it neither pushes on the water nor merges.
+ * Each call ({@link #fly}) it flies for the steps since the last: gravity and the drag of air on drops of its radius, so
+ * fine drops slow and coarse ones carry on. It lands as water where the grid's mass reaches {@code land} of rest, at a
+ * wall, or against the solid; and when its spread grows past {@code widest} it splits in two, as water does. Water is
+ * thrown clear where the grid's mass around it is under {@code thin} of rest, or, already broken to the smallest, under
+ * {@code fine}: where the surface is not drawn. Never within {@link #WALL_MARGIN} of a wall, where the grid holds less.
+ *
  * <p>Not for a step with {@link Plastic3} stress or a level of detail: a split copies {@link Flip3#PARTICLE}'s fields
  * only, and moves mass between slots the level of detail does not know about.
  */
 public final class Sizes {
 
-    /** {@code [largest, smallest, split, calm, share, rho0]}, see {@link #params}. */
-    public static final int PARAM_COUNT = 6;
+    /**
+     * {@code [largest, smallest, split, calm, share, rho0]}, see {@link #params}; then the parcels'
+     * {@code [cell, every, thin, land, spread, widest]}, see {@link #withParcels}.
+     */
+    public static final int PARAM_COUNT = 13;
 
     static final int LARGEST = 0;
     static final int SMALLEST = 1;
@@ -92,6 +106,27 @@ public final class Sizes {
     static final int CALM = 3;
     static final int SHARE = 4;
     static final int RHO0 = 5;
+    static final int CELL = 6;
+    static final int EVERY = 7;
+    static final int THIN = 8;
+    static final int LAND = 9;
+    static final int SPREAD = 10;
+    static final int WIDEST = 11;
+    static final int FINE = 12;
+
+    /** Nodes inside the walls' own margin within which water is never thrown clear. */
+    static final float WALL_MARGIN = 1.5f;
+
+    /** A parcel's fields: its mass (a slot's {@code m} is then zero), its drops' radius in metres, and its spread in nodes. */
+    public static final String[] PARCEL = {"pm", "drop", "spread"};
+
+    /** Air, for the drag on a parcel's drops: its density in kilograms a cubic metre, its viscosity in pascal seconds. */
+    static final double AIR_DENSITY = 1.2;
+    static final double AIR_VISCOSITY = 1.8e-5;
+    /** A sphere's drag coefficient in Newton's regime, which Schiller and Naumann's law is held to at least. */
+    static final double DRAG = 0.44;
+    /** Substeps a parcel's flight is taken in, a call. */
+    static final int FLIGHT_STEPS = 4;
 
     /** Rounds of choosing and pairing a call. */
     public static final int ROUNDS = 4;
@@ -122,7 +157,46 @@ public final class Sizes {
                     + " got largest " + largest + ", smallest " + smallest + ", split " + split + ", calm " + calm
                     + ", share " + share + ", rho0 " + rho0);
         }
-        return new int[] {bits(largest), bits(smallest), bits(split), bits(calm), bits(share), bits(rho0)};
+        // No parcels: nothing is thin enough to be thrown (thin 0), and nothing to land.
+        return new int[] {bits(largest), bits(smallest), bits(split), bits(calm), bits(share), bits(rho0),
+                bits(1), bits(1), bits(0), bits(1), bits(0), bits(1e9), bits(0)};
+    }
+
+    /** As {@link #withParcels(int[], double, int, double, double, double, double, double)}, with {@code fine} at {@code thin}. */
+    public static int[] withParcels(int[] params, double cell, int every, double thin, double land, double spread,
+                                    double widest) {
+        return withParcels(params, cell, every, thin, thin, land, spread, widest);
+    }
+
+    /**
+     * {@code params} with parcels: water thrown clear becomes a parcel of drops, as the class says.
+     *
+     * @param cell   the node spacing, in metres
+     * @param every  the fluid's steps between calls, which a parcel flies for each call
+     * @param thin   the grid's mass around a particle, as a share of rest, under which it is thrown clear
+     * @param fine   the same for water already broken to the smallest: the surface is drawn at half of rest, so
+     *               under it such water would not be seen
+     * @param land   the share of rest over which a parcel has landed in water; over {@code thin} and {@code fine}
+     * @param spread how fast a parcel's drops part, in nodes a node flown
+     * @param widest the spread, in nodes, over which a parcel splits in two
+     */
+    public static int[] withParcels(int[] params, double cell, int every, double thin, double fine, double land,
+                                    double spread, double widest) {
+        if (!(cell > 0) || every < 1 || !(thin > 0) || !(fine >= thin) || !(land > fine) || !(spread >= 0)
+                || !(widest > 0)) {
+            throw new IllegalArgumentException("cell > 0, every >= 1, 0 < thin <= fine < land, spread >= 0, widest > 0;"
+                    + " got cell " + cell + ", every " + every + ", thin " + thin + ", fine " + fine + ", land " + land
+                    + ", spread " + spread + ", widest " + widest);
+        }
+        int[] out = params.clone();
+        out[CELL] = bits(cell);
+        out[EVERY] = bits(every);
+        out[THIN] = bits(thin);
+        out[LAND] = bits(land);
+        out[SPREAD] = bits(spread);
+        out[WIDEST] = bits(widest);
+        out[FINE] = bits(fine);
+        return out;
     }
 
     private static int bits(double value) {
@@ -137,18 +211,31 @@ public final class Sizes {
         into.put("sizeCounts", new BufferSpec("sizeCounts", I32, 2));
         into.put("sizeChoice", new BufferSpec("sizeChoice", I32, particles));
         into.put("sizeParams", new BufferSpec("sizeParams", F32, PARAM_COUNT));
+        for (String field : PARCEL) {
+            into.put(field, new BufferSpec(field, F32, particles));
+        }
     }
 
-    /** A call: the lists made, the stirred split, then {@link #ROUNDS} rounds of choosing and pairing. */
-    static List<Pass> passes(int nx, int ny, int nz, int particles) {
+    /** Every field a slot has: {@link Flip3#PARTICLE}'s, then {@link #PARCEL}'s. */
+    static final String[] SLOT = with(Flip3.PARTICLE, PARCEL);
+
+    /**
+     * A call: the lists made, the stirred water and the wide parcels split, the parcels flown and the water thrown clear
+     * made parcels, then {@link #ROUNDS} rounds of choosing and pairing. With {@code solid}, the parcels land on the
+     * step's solid.
+     */
+    static List<Pass> passes(int nx, int ny, int nz, int particles, boolean solid) {
         int nodes = nx * ny * nz;
         List<Pass> out = new ArrayList<>();
         out.add(pass("sizeClear", clear(nodes), Math.max(nodes, 2), "sizeHeads", "sizeCounts"));
         out.add(pass("sizeList", list(nx, ny, nz), particles,
-                "x", "y", "z", "m", "sizeHeads", "sizeNext", "sizeFree", "sizeCounts", "sizeChoice"));
-        out.add(pass("sizeClaim", claim(), particles, with(Flip3.PARTICLE, "sizeFree", "sizeCounts", "sizeChoice",
+                "x", "y", "z", "m", "pm", "sizeHeads", "sizeNext", "sizeFree", "sizeCounts", "sizeChoice"));
+        out.add(pass("sizeClaim", claim(), particles, with(SLOT, "sizeFree", "sizeCounts", "sizeChoice",
                 "sizeParams")));
-        out.add(pass("sizeSplit", split(nx, ny, nz), particles, with(Flip3.PARTICLE, "sizeChoice", "sizeParams")));
+        out.add(pass("sizeSplit", split(nx, ny, nz), particles, with(SLOT, "sizeChoice", "sizeParams")));
+        String[] flying = solid ? with(SLOT, "gm", "params", "sizeParams", "solid") : with(SLOT, "gm", "params",
+                "sizeParams");
+        out.add(pass("sizeFly", fly(nx, ny, nz, solid), particles, flying));
         for (int round = 0; round < ROUNDS; round++) {
             out.add(pass("sizeChoose" + round, choose(nx, ny, nz), particles,
                     with(Flip3.PARTICLE, "sizeHeads", "sizeNext", "sizeChoice", "sizeParams")));
@@ -207,7 +294,7 @@ public final class Sizes {
      * a list), an empty slot on the free list; and every slot's choice cleared.
      */
     static Function list(int nx, int ny, int nz) {
-        Bound bs = Bound.of("x", "y", "z", "m", "sizeHeads", "sizeNext", "sizeFree", "sizeCounts", "sizeChoice");
+        Bound bs = Bound.of("x", "y", "z", "m", "pm", "sizeHeads", "sizeNext", "sizeFree", "sizeCounts", "sizeChoice");
         Body b = new Body();
         LocalVar p = b.let("p", new Expr.InvocationId());
         b.when(lt(v(p), new Expr.InvocationCount()), t -> {
@@ -219,7 +306,8 @@ public final class Sizes {
                 LocalVar was = u.fetchAtomic("was", AtomicOp.EXCHANGE, bs.get("sizeHeads"), v(cell), add(v(p), i(1)));
                 u.store(bs.get("sizeNext"), v(p), v(was));
             });
-            t.when(not(gt(v(m), f(0))), u -> {
+            // Free: neither water nor a parcel.
+            t.when(and(not(gt(v(m), f(0))), not(gt(load(bs.get("pm"), v(p)), f(0)))), u -> {
                 LocalVar at = u.fetchAtomic("at", AtomicOp.ADD, bs.get("sizeCounts"), i(0), i(1));
                 u.store(bs.get("sizeFree"), v(at), v(p));
             });
@@ -232,20 +320,26 @@ public final class Sizes {
      * slot plus one. Claimed here and filled by {@link #split}, so no slot is read while it is written.
      */
     static Function claim() {
-        Bound bs = Bound.of(with(Flip3.PARTICLE, "sizeFree", "sizeCounts", "sizeChoice", "sizeParams"));
+        Bound bs = Bound.of(with(SLOT, "sizeFree", "sizeCounts", "sizeChoice", "sizeParams"));
         Buffer params = bs.get("sizeParams");
         Body b = new Body();
         LocalVar p = b.let("p", new Expr.InvocationId());
         b.when(lt(v(p), new Expr.InvocationCount()), t -> {
             LocalVar m = t.let("m", load(bs.get("m"), v(p)));
-            Expr big = not(lt(v(m), mul(f(2 * (1 - SAME)), load(params, i(SMALLEST)))));
-            t.when(and(gt(v(m), f(0)), big), u -> {
+            LocalVar pm = t.let("pm", load(bs.get("pm"), v(p)));
+            LocalVar twice = t.let("twice", mul(f(2 * (1 - SAME)), load(params, i(SMALLEST))));
+            LocalVar wants = t.let("wants", i(0));
+            t.when(and(gt(v(m), f(0)), not(lt(v(m), v(twice)))), u -> {
                 LocalVar stirred = u.let("stirred", strain(u, "s", bs, v(p)));
-                u.when(not(lt(v(stirred), load(params, i(SPLIT)))), w -> {
-                    LocalVar k = w.fetchAtomic("k", AtomicOp.ADD, bs.get("sizeCounts"), i(1), i(1));
-                    w.when(lt(v(k), load(bs.get("sizeCounts"), i(0))),
-                            r -> r.store(bs.get("sizeChoice"), v(p), add(load(bs.get("sizeFree"), v(k)), i(1))));
-                });
+                u.when(not(lt(v(stirred), load(params, i(SPLIT)))), w -> w.set(wants, i(1)));
+            });
+            // A parcel spread wider than the widest splits too.
+            t.when(and(and(gt(v(pm), f(0)), not(lt(v(pm), v(twice)))),
+                    gt(load(bs.get("spread"), v(p)), load(params, i(WIDEST)))), u -> u.set(wants, i(1)));
+            t.when(eq(v(wants), i(1)), w -> {
+                LocalVar k = w.fetchAtomic("k", AtomicOp.ADD, bs.get("sizeCounts"), i(1), i(1));
+                w.when(lt(v(k), load(bs.get("sizeCounts"), i(0))),
+                        r -> r.store(bs.get("sizeChoice"), v(p), add(load(bs.get("sizeFree"), v(k)), i(1))));
             });
         });
         return function("sizeClaim", b);
@@ -253,15 +347,21 @@ public final class Sizes {
 
     /** One invocation a slot: a particle that claimed a slot ({@link #claim}) halved into it, as the class says. */
     static Function split(int nx, int ny, int nz) {
-        Bound bs = Bound.of(with(Flip3.PARTICLE, "sizeChoice", "sizeParams"));
+        Bound bs = Bound.of(with(SLOT, "sizeChoice", "sizeParams"));
         Buffer params = bs.get("sizeParams");
         int[] size = {nx, ny, nz};
         Body b = new Body();
         LocalVar p = b.let("p", new Expr.InvocationId());
         b.when(lt(v(p), new Expr.InvocationCount()), t -> {
             LocalVar chose = t.let("chose", load(bs.get("sizeChoice"), v(p)));
-            t.when(gt(v(chose), i(0)), u -> {
+            LocalVar parcel = t.let("parcel", load(bs.get("pm"), v(p)));
+            t.when(and(gt(v(chose), i(0)), gt(v(parcel), f(0))), u -> splitParcel(u, bs, params, size, v(p),
+                    sub(v(chose), i(1)), v(parcel)));
+            t.when(and(gt(v(chose), i(0)), not(gt(v(parcel), f(0)))), u -> {
                 LocalVar q = u.let("q", sub(v(chose), i(1)));
+                for (String field : PARCEL) {
+                    u.store(bs.get(field), v(q), f(0));
+                }
                 LocalVar half = u.let("half", mul(f(0.5), load(bs.get("m"), v(p))));
                 // Half a half's radius each way, along a direction the two slots pick.
                 LocalVar reach = u.let("reach", mul(f(0.5), radius(v(half), load(params, i(RHO0)))));
@@ -304,6 +404,257 @@ public final class Sizes {
             });
         });
         return function("sizeSplit", b);
+    }
+
+    /**
+     * A parcel {@code p} spread wider than the widest halved into slot {@code q}: half its mass each, either side of where
+     * it was by half its spread, along a direction the two slots pick, parting at the speed its drops part at
+     * ({@code spread} times its speed) either way, so their momentum is its; each half as spread, with its drops.
+     */
+    private static void splitParcel(Body u, Bound bs, Buffer params, int[] size, Expr p, Expr q, Expr pm) {
+        LocalVar half = u.let("pHalf", mul(f(0.5), pm));
+        LocalVar spread = u.let("pSpread", load(bs.get("spread"), p));
+        String[] axes = {"x", "y", "z"};
+        String[] speeds = {"u", "v", "w"};
+        LocalVar[] vel = new LocalVar[3];
+        for (int a = 0; a < 3; a++) {
+            vel[a] = u.let("pv" + a, load(bs.get(speeds[a]), p));
+        }
+        LocalVar speed = u.let("pSpeed", sqrt(add(add(mul(v(vel[0]), v(vel[0])), mul(v(vel[1]), v(vel[1]))),
+                mul(v(vel[2]), v(vel[2])))));
+        LocalVar[] dir = new LocalVar[3];
+        for (int a = 0; a < 3; a++) {
+            dir[a] = u.let("pd" + a, sub(mul(f(2), hash01(u, "ph" + a, add(mul(p, i(3)), i(a)), q)), f(1)));
+        }
+        LocalVar length = u.let("pLength", max(sqrt(add(add(mul(v(dir[0]), v(dir[0])), mul(v(dir[1]), v(dir[1]))),
+                mul(v(dir[2]), v(dir[2])))), f(1e-6)));
+        LocalVar parting = u.let("pParting", mul(load(params, i(SPREAD)), v(speed)));
+        for (int a = 0; a < 3; a++) {
+            LocalVar unit = u.let("pu" + a, div(v(dir[a]), v(length)));
+            LocalVar at = u.let("pat" + a, load(bs.get(axes[a]), p));
+            LocalVar off = u.let("poff" + a, mul(mul(f(0.5), v(spread)), v(unit)));
+            Expr low = f(Flip3.WALL);
+            Expr high = f(size[a] - 1 - Flip3.WALL);
+            u.store(bs.get(axes[a]), q, clamp(add(v(at), v(off)), low, high));
+            u.store(bs.get(axes[a]), p, clamp(sub(v(at), v(off)), low, high));
+            u.store(bs.get(speeds[a]), q, add(v(vel[a]), mul(v(parting), v(unit))));
+            u.store(bs.get(speeds[a]), p, sub(v(vel[a]), mul(v(parting), v(unit))));
+        }
+        for (int a = 0; a < 3; a++) {
+            for (int c = 0; c < 3; c++) {
+                u.store(bs.get(affine(a, c)), q, f(0));
+            }
+        }
+        u.store(bs.get("j"), q, f(1));
+        u.store(bs.get("m"), q, f(0));
+        u.store(bs.get("drop"), q, load(bs.get("drop"), p));
+        u.store(bs.get("spread"), q, mul(f(0.5), v(spread)));
+        u.store(bs.get("spread"), p, mul(f(0.5), v(spread)));
+        u.store(bs.get("pm"), q, v(half));
+        u.store(bs.get("pm"), p, v(half));
+    }
+
+    /**
+     * One invocation a slot. A parcel flies for the fluid's {@code every} steps: gravity, and the drag of still air on
+     * its drops at their radius (Stokes's and the form drag of a sphere, taken implicitly in {@link #FLIGHT_STEPS}
+     * substeps), its spread growing by {@code spread} of the distance it flies. It lands, becoming water again where it
+     * is with its velocity, no {@code C} and its rest volume, when it meets a wall, when it would enter the solid (where
+     * it was, moving with the solid), or when the grid's mass where it is reaches {@code land} of rest.
+     *
+     * <p>Water where the grid's mass is under {@code thin} of rest (its own included) is thrown clear: it becomes a
+     * parcel of its mass, its drops the radius its speed breaks it to ({@link Breakup#dropRadius}), spread over its own
+     * radius.
+     */
+    static Function fly(int nx, int ny, int nz, boolean solid) {
+        Bound bs = solid ? Bound.of(with(SLOT, "gm", "params", "sizeParams", "solid"))
+                : Bound.of(with(SLOT, "gm", "params", "sizeParams"));
+        Buffer params = bs.get("sizeParams");
+        Buffer flip = bs.get("params");
+        Buffer gm = bs.get("gm");
+        int[] size = {nx, ny, nz};
+        String[] axes = {"x", "y", "z"};
+        String[] speeds = {"u", "v", "w"};
+        Body b = new Body();
+        LocalVar p = b.let("p", new Expr.InvocationId());
+        b.when(lt(v(p), new Expr.InvocationCount()), t -> {
+            LocalVar pm = t.let("pm", load(bs.get("pm"), v(p)));
+            LocalVar m = t.let("m", load(bs.get("m"), v(p)));
+            LocalVar rho0 = t.let("rho0", load(params, i(RHO0)));
+            LocalVar cell = t.let("cell", load(params, i(CELL)));
+            t.when(gt(v(pm), f(0)), u -> {
+                LocalVar elapsed = u.let("elapsed", mul(load(flip, i(Flip3.DT)), load(params, i(EVERY))));
+                LocalVar h = u.let("h", div(v(elapsed), f(FLIGHT_STEPS)));
+                LocalVar r = u.let("r", load(bs.get("drop"), v(p)));
+                // Stokes's drag, a second's inverse; the Reynolds number, per metre a second of speed; and Newton's
+                // drag, per metre a second of speed.
+                LocalVar stokes = u.let("stokes", div(f(9 * AIR_VISCOSITY / (2 * Breakup.RHO)), mul(v(r), v(r))));
+                LocalVar reynolds = u.let("reynolds", mul(f(2 * AIR_DENSITY / AIR_VISCOSITY), v(r)));
+                LocalVar form = u.let("form", div(f(3 * AIR_DENSITY * DRAG / (8 * Breakup.RHO)), v(r)));
+                LocalVar[] vel = new LocalVar[3];
+                LocalVar[] was = new LocalVar[3];
+                for (int a = 0; a < 3; a++) {
+                    vel[a] = u.let("vel" + a, load(bs.get(speeds[a]), v(p)));
+                    was[a] = u.let("was" + a, load(bs.get(axes[a]), v(p)));
+                }
+                LocalVar[] at = new LocalVar[3];
+                for (int a = 0; a < 3; a++) {
+                    at[a] = u.let("at" + a, v(was[a]));
+                }
+                for (int s = 0; s < FLIGHT_STEPS; s++) {
+                    LocalVar speed = u.let("speed" + s, mul(sqrt(add(add(mul(v(vel[0]), v(vel[0])),
+                            mul(v(vel[1]), v(vel[1]))), mul(v(vel[2]), v(vel[2])))), v(cell)));
+                    // Schiller and Naumann's drag, no less than Newton's: Cd = 24/Re·(1 + 0.15·Re^0.687), ≥ 0.44.
+                    LocalVar re = u.let("re" + s, mul(v(reynolds), v(speed)));
+                    LocalVar k = u.let("k" + s, max(mul(v(stokes), add(f(1), mul(f(0.15),
+                            Expr.MathCall.pow(v(re), f(0.687))))), mul(v(form), v(speed))));
+                    for (int a = 0; a < 3; a++) {
+                        u.set(vel[a], div(add(v(vel[a]), mul(load(flip, i(Flip3.GX + a)), v(h))),
+                                add(f(1), mul(v(k), v(h)))));
+                        u.set(at[a], add(v(at[a]), mul(v(vel[a]), v(h))));
+                    }
+                }
+                LocalVar flown = u.let("flown", sqrt(add(add(mul(sub(v(at[0]), v(was[0])), sub(v(at[0]), v(was[0]))),
+                        mul(sub(v(at[1]), v(was[1])), sub(v(at[1]), v(was[1])))),
+                        mul(sub(v(at[2]), v(was[2])), sub(v(at[2]), v(was[2]))))));
+                LocalVar landed = u.let("landed", i(0));
+                for (int a = 0; a < 3; a++) {
+                    LocalVar axis = at[a];
+                    Expr low = f(Flip3.WALL);
+                    Expr high = f(size[a] - 1 - Flip3.WALL);
+                    u.when(or(lt(v(axis), low), gt(v(axis), high)), w -> {
+                        w.set(landed, i(1));
+                        w.set(axis, clamp(v(axis), low, high));
+                    });
+                }
+                if (solid) {
+                    Buffer body = bs.get("solid");
+                    u.when(and(eq(v(landed), i(0)), insideSolid(u, body, v(at[0]), v(at[1]), v(at[2]))), w -> {
+                        w.set(landed, i(1));
+                        for (int a = 0; a < 3; a++) {
+                            w.set(at[a], v(was[a]));
+                            w.set(vel[a], load(body, i(10 + a)));
+                        }
+                    });
+                }
+                u.when(eq(v(landed), i(0)), w -> w.when(not(lt(density(w, "land", gm, v(at[0]), v(at[1]), v(at[2]),
+                        nx, ny, nz), mul(load(params, i(LAND)), v(rho0)))), l -> l.set(landed, i(1))));
+                for (int a = 0; a < 3; a++) {
+                    u.store(bs.get(axes[a]), v(p), v(at[a]));
+                    u.store(bs.get(speeds[a]), v(p), v(vel[a]));
+                }
+                u.store(bs.get("spread"), v(p), add(load(bs.get("spread"), v(p)),
+                        mul(load(params, i(SPREAD)), v(flown))));
+                u.when(eq(v(landed), i(1)), w -> {
+                    for (int a = 0; a < 3; a++) {
+                        for (int c = 0; c < 3; c++) {
+                            w.store(bs.get(affine(a, c)), v(p), f(0));
+                        }
+                    }
+                    w.store(bs.get("j"), v(p), f(1));
+                    w.store(bs.get("m"), v(p), v(pm));
+                    w.store(bs.get("pm"), v(p), f(0));
+                    w.store(bs.get("drop"), v(p), f(0));
+                    w.store(bs.get("spread"), v(p), f(0));
+                });
+            });
+            // Never at a wall, where the grid holds less mass beside it and water would be taken for thrown.
+            Expr clear = null;
+            String[] near = {"x", "y", "z"};
+            for (int a = 0; a < 3; a++) {
+                Expr at = load(bs.get(near[a]), v(p));
+                Expr inside = and(gt(at, f(Flip3.WALL + WALL_MARGIN)), lt(at, f(size[a] - 1 - Flip3.WALL - WALL_MARGIN)));
+                clear = clear == null ? inside : and(clear, inside);
+            }
+            Expr throwing = and(and(gt(v(m), f(0)), gt(load(params, i(THIN)), f(0))), clear);
+            t.when(throwing, u -> {
+                LocalVar around = u.let("around", density(u, "thin", gm, load(bs.get("x"), v(p)),
+                        load(bs.get("y"), v(p)), load(bs.get("z"), v(p)), nx, ny, nz));
+                // Thin enough for any water; or broken to the smallest, and where the surface is not drawn.
+                LocalVar under = u.let("under", mul(load(params, i(THIN)), v(rho0)));
+                Expr broken = not(gt(v(m), mul(load(params, i(SMALLEST)), f(1 + SAME))));
+                u.when(broken, w -> w.set(under, max(v(under), mul(load(params, i(FINE)), v(rho0)))));
+                u.when(lt(v(around), v(under)), w -> {
+                    LocalVar[] vel = new LocalVar[3];
+                    for (int a = 0; a < 3; a++) {
+                        vel[a] = w.let("tv" + a, load(bs.get(speeds[a]), v(p)));
+                    }
+                    LocalVar speed = w.let("tspeed", max(mul(sqrt(add(add(mul(v(vel[0]), v(vel[0])),
+                            mul(v(vel[1]), v(vel[1]))), mul(v(vel[2]), v(vel[2])))), v(cell)), f(1e-6)));
+                    // Breakup.dropRadius: a splash's drops, or the smallest the energy allows, no larger than rain's.
+                    LocalVar smallest = w.let("tsmall", div(f(6 * Breakup.SIGMA / Breakup.RHO),
+                            mul(v(speed), v(speed))));
+                    w.store(bs.get("drop"), v(p), Body.min(f(Breakup.LARGEST), max(f(Breakup.DROP), v(smallest))));
+                    w.store(bs.get("spread"), v(p), radius(v(m), v(rho0)));
+                    w.store(bs.get("pm"), v(p), v(m));
+                    w.store(bs.get("m"), v(p), f(0));
+                    w.store(bs.get("j"), v(p), f(1));
+                    for (int a = 0; a < 3; a++) {
+                        for (int c = 0; c < 3; c++) {
+                            w.store(bs.get(affine(a, c)), v(p), f(0));
+                        }
+                    }
+                });
+            });
+        });
+        return function("sizeFly", b);
+    }
+
+    /** The grid's mass at a point, trilinear between the nodes around it, in mass per node. */
+    private static Expr density(Body b, String name, Buffer gm, Expr x, Expr y, Expr z, int nx, int ny, int nz) {
+        LocalVar fx = b.let(name + "fx", clamp(x, f(0), f(nx - 1.001)));
+        LocalVar fy = b.let(name + "fy", clamp(y, f(0), f(ny - 1.001)));
+        LocalVar fz = b.let(name + "fz", clamp(z, f(0), f(nz - 1.001)));
+        LocalVar ix = b.let(name + "ix", toInt(v(fx)));
+        LocalVar iy = b.let(name + "iy", toInt(v(fy)));
+        LocalVar iz = b.let(name + "iz", toInt(v(fz)));
+        LocalVar tx = b.let(name + "tx", sub(v(fx), toFloat(v(ix))));
+        LocalVar ty = b.let(name + "ty", sub(v(fy), toFloat(v(iy))));
+        LocalVar tz = b.let(name + "tz", sub(v(fz), toFloat(v(iz))));
+        LocalVar sum = b.let(name + "sum", f(0));
+        for (int dz = 0; dz < 2; dz++) {
+            for (int dy = 0; dy < 2; dy++) {
+                for (int dx = 0; dx < 2; dx++) {
+                    Expr wx = dx == 0 ? sub(f(1), v(tx)) : v(tx);
+                    Expr wy = dy == 0 ? sub(f(1), v(ty)) : v(ty);
+                    Expr wz = dz == 0 ? sub(f(1), v(tz)) : v(tz);
+                    Expr node = add(mul(add(mul(add(v(iz), i(dz)), i(ny)), add(v(iy), i(dy))), i(nx)),
+                            add(v(ix), i(dx)));
+                    b.set(sum, add(v(sum), mul(mul(mul(wx, wy), wz), load(gm, node))));
+                }
+            }
+        }
+        return v(sum);
+    }
+
+    /**
+     * Whether a point is inside the solid ({@link Flip3#solid}'s words): its offset from the centre turned into the
+     * box's own frame by the conjugate of its orientation, and each axis within the half extent, as the grid has it.
+     */
+    private static Expr insideSolid(Body t, Buffer solid, Expr x, Expr y, Expr z) {
+        Expr[] point = {x, y, z};
+        LocalVar[] r = new LocalVar[3];
+        for (int a = 0; a < 3; a++) {
+            r[a] = t.let("sr" + a, sub(point[a], load(solid, i(a))));
+        }
+        LocalVar[] q = new LocalVar[3];
+        for (int a = 0; a < 3; a++) {
+            q[a] = t.let("sq" + a, Body.neg(load(solid, i(3 + a))));
+        }
+        LocalVar qw = t.let("sqw", load(solid, i(6)));
+        LocalVar[] c = {
+            t.let("sc0", add(sub(mul(v(q[1]), v(r[2])), mul(v(q[2]), v(r[1]))), mul(v(qw), v(r[0])))),
+            t.let("sc1", add(sub(mul(v(q[2]), v(r[0])), mul(v(q[0]), v(r[2]))), mul(v(qw), v(r[1])))),
+            t.let("sc2", add(sub(mul(v(q[0]), v(r[1])), mul(v(q[1]), v(r[0]))), mul(v(qw), v(r[2]))))};
+        Expr[] local = {
+            add(v(r[0]), mul(f(2), sub(mul(v(q[1]), v(c[2])), mul(v(q[2]), v(c[1]))))),
+            add(v(r[1]), mul(f(2), sub(mul(v(q[2]), v(c[0])), mul(v(q[0]), v(c[2]))))),
+            add(v(r[2]), mul(f(2), sub(mul(v(q[0]), v(c[1])), mul(v(q[1]), v(c[0])))))};
+        Expr inside = null;
+        for (int a = 0; a < 3; a++) {
+            Expr within = lt(abs(local[a]), load(solid, i(7 + a)));
+            inside = inside == null ? within : and(inside, within);
+        }
+        return inside;
     }
 
     /**

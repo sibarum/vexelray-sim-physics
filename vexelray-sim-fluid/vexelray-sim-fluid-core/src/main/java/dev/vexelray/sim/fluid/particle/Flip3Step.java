@@ -179,12 +179,22 @@ public final class Flip3Step implements Buffered {
                 : new Pass("advect", Flip3.advect(nx, ny, nz), Flip3.ADVECT_BUFFERS, List.of(Flip3.ADVECT_NAMES),
                         particles));
         step = List.copyOf(passes);
+        if (sizes) {
+            Sizes.buffers(buffers, nodes, particles);
+            this.sizes = Sizes.passes(nx, ny, nz, particles, solid);
+        } else {
+            this.sizes = List.of();
+        }
         if (sorted) {
             List<String> particle = new ArrayList<>(List.of(Flip3.PARTICLE));
             particle.add("stay");
             if (plastic) {
                 particle.addAll(List.of(Plastic3.STRESS_NAMES));
                 particle.add(Plastic3.KIND);
+            }
+            if (sizes) {
+                // A parcel is kept in its slot's fields as the water is, and moves with it.
+                particle.addAll(List.of(Sizes.PARCEL));
             }
             List<String> moved = particle.stream().map(field -> "s" + field).toList();
             for (String field : moved) {
@@ -212,12 +222,6 @@ public final class Flip3Step implements Buffered {
             sort = List.copyOf(sorting);
         } else {
             sort = List.of();
-        }
-        if (sizes) {
-            Sizes.buffers(buffers, nodes, particles);
-            this.sizes = Sizes.passes(nx, ny, nz, particles);
-        } else {
-            this.sizes = List.of();
         }
         lodTarget = List.of(new Pass("lodTarget", Flip3.lodTarget(particles / Flip3.GROUP), Flip3.TARGET_BUFFERS,
                 List.of(Flip3.TARGET_NAMES), Math.max(1, particles / Flip3.GROUP)));

@@ -302,6 +302,11 @@ public final class ParticleSimulation3 implements AutoCloseable {
         write("v", velocity[1]);
         write("w", velocity[2]);
         write("m", mass);
+        if (sizes) {
+            for (String field : Sizes.PARCEL) {
+                write(field, new float[mass.length]);
+            }
+        }
         nominalMass = Float.MAX_VALUE;
         for (float m : mass) {
             if (m > 0) {

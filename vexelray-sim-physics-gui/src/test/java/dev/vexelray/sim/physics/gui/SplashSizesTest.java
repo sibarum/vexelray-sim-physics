@@ -51,6 +51,13 @@ class SplashSizesTest {
     /** Split at, and calm under, in a second's inverse. */
     static final double SPLIT = Double.parseDouble(System.getProperty("sizes.split", "8"));
     static final double CALM = Double.parseDouble(System.getProperty("sizes.calm", "3"));
+    /** Thrown clear under, and landed over, these shares of rest; how fast a parcel spreads, and how wide it splits. */
+    static final double THIN = Double.parseDouble(System.getProperty("parcels.thin", "0.15"));
+    static final double FINE = Double.parseDouble(System.getProperty("parcels.fine", "0.45"));
+    static final double LAND = Double.parseDouble(System.getProperty("parcels.land", "0.6"));
+    static final double COHESION = Double.parseDouble(System.getProperty("splash.cohesion", "0.1"));
+    static final double SPREAD = 0.05;
+    static final double WIDEST = 0.5;
 
     @Test
     void aSplashSplitsTheWaterAndItComesBackTogetherWithNoMassLost() {
@@ -85,7 +92,8 @@ class SplashSizesTest {
         double sound = 5 * fall;
         double bulk = sound * sound;
         double dt = Flip3.stableStep(bulk, 1, 2.5 * fall, 0.3);
-        int[] fluidParams = Flip3.params(dt, 0, -gNodes, 0, bulk, 1);
+        // As the coupled demo's water holds together: a tenth of the pull, so a splash can come apart.
+        int[] fluidParams = Flip3.params(dt, 0, -gNodes, 0, bulk, 1, 0, COHESION);
 
         double width = (N - 1) * CELL;
         double bodyMass = DENSITY * 8 * HX * HY * HZ;
@@ -97,7 +105,8 @@ class SplashSizesTest {
                      N, slots, true));
              BoxSimulation box = new BoxSimulation(context, new BoxStep(1, 1))) {
             water.load(at, new float[3][slots], mass, fluidParams);
-            water.sizes(Sizes.params(LARGEST, LARGEST / 8, SPLIT, CALM, 0.5, 1));
+            water.sizes(Sizes.withParcels(Sizes.params(LARGEST, LARGEST / 8, SPLIT, CALM, 0.5, 1), CELL,
+                    ParticleSimulation3.SIZES_EVERY, THIN, FINE, LAND, SPREAD, WIDEST));
             double total = sum(water.particles("m"));
             CoupledWater fluid = new CoupledWater(water, dt, CELL, WATER, 1);
             fluid.solid(Solid.resting(0, 0, 0, 0, 0, 0));
@@ -115,19 +124,25 @@ class SplashSizesTest {
                     new CoupledBoxes(box, h -> Boxes.params(h, 0, -G, 0, width, width, width)), 0, EXCHANGE);
             double interval = coupling.interval();
             int exchanges = (int) Math.round(RUN / interval);
-            int every = (int) Math.round(0.1 / interval);
+            int every = (int) Math.round(Double.parseDouble(System.getProperty("splash.every", "0.1")) / interval);
             int most = still.active;
+            int mostParcels = 0;
             for (int k = 1; k <= exchanges; k++) {
                 coupling.advance(1);
                 if (k % every == 0) {
                     Census now = census(water);
                     most = Math.max(most, now.active);
+                    mostParcels = Math.max(mostParcels, now.parcels);
                     System.out.printf("[sizes] t=%.1f s  %s%n", k * interval, now);
                     assertEquals(total, now.mass, 1e-4 * total, "the water's mass at " + k * interval + " s");
                 }
             }
             Census end = census(water);
-            System.out.printf("[sizes] most particles at once %d (seeded %d); at the end %s%n", most, seeded, end);
+            System.out.printf("[sizes] most particles at once %d (seeded %d), most parcels %d; at the end %s%n", most,
+                    seeded, mostParcels, end);
+            assertEquals(0, still.parcels, "still water throws nothing clear");
+            assertTrue(mostParcels > 0, "the splash throws some clear");
+            assertTrue(end.parcels < mostParcels / 10 + 1, "and nearly all of it has landed by the end: " + end.parcels);
             assertEquals(seeded, still.active, "still water keeps its particles whole");
             assertTrue(most > seeded * 1.02, "the splash splits some of the water: at most " + most);
             assertTrue(end.active < seeded + (most - seeded) / 4,
@@ -136,16 +151,35 @@ class SplashSizesTest {
     }
 
     /** What the particles are at a moment: how many, their mass, how many of each size, and how stirred. */
-    private record Census(int active, double mass, int[] sizes, double[] strain) {
+    private record Census(int active, double mass, int[] sizes, double[] strain, int parcels, double parcelMass,
+                          double medianDrop, double highest) {
         @Override
         public String toString() {
-            return String.format("%d particles, mass %.3f; by size 1, ½, ¼, ⅛: %s; |D| 50/90/99/max %.1f %.1f %.1f %.1f",
-                    active, mass, Arrays.toString(sizes), strain[0], strain[1], strain[2], strain[3]);
+            return String.format("%d particles, mass %.3f; by size 1, 1/2, 1/4, 1/8: %s; |D| 50/90/99/max %.1f %.1f %.1f %.1f;"
+                    + " %d parcels, mass %.3f, drops %.2f mm, highest %.1f nodes", active, mass, Arrays.toString(sizes),
+                    strain[0], strain[1], strain[2], strain[3], parcels, parcelMass, medianDrop * 1000, highest);
         }
     }
 
     private static Census census(ParticleSimulation3 water) {
         float[] m = water.particles("m");
+        float[] pm = water.particles("pm");
+        float[] drop = water.particles("drop");
+        float[] ys = water.particles("y");
+        int parcels = 0;
+        double parcelMass = 0;
+        double highest = 0;
+        double[] drops = new double[pm.length];
+        for (int q = 0; q < pm.length; q++) {
+            if (pm[q] > 0) {
+                parcelMass += pm[q];
+                highest = Math.max(highest, ys[q]);
+                drops[parcels++] = drop[q];
+            }
+        }
+        double[] someDrops = Arrays.copyOf(drops, parcels);
+        Arrays.sort(someDrops);
+        double medianDrop = parcels > 0 ? someDrops[parcels / 2] : 0;
         float[][] c = new float[9][];
         String[] names = {"c00", "c01", "c02", "c10", "c11", "c12", "c20", "c21", "c22"};
         for (int k = 0; k < 9; k++) {
@@ -175,7 +209,7 @@ class SplashSizesTest {
         Arrays.sort(sorted);
         double[] at = {sorted[active / 2], sorted[(int) (active * 0.9)], sorted[(int) (active * 0.99)],
                 sorted[active - 1]};
-        return new Census(active, total, sizes, at);
+        return new Census(active, total + parcelMass, sizes, at, parcels, parcelMass, medianDrop, highest);
     }
 
     private static double sum(float[] values) {
