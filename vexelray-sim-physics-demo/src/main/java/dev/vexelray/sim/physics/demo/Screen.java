@@ -8,10 +8,12 @@ import dev.vexelray.gui.core.Node;
 import dev.vexelray.gui.core.TechniqueView;
 import dev.vexelray.gui.core.input.Hold;
 import dev.vexelray.gui.core.input.Shortcut;
+import dev.vexelray.gui.core.input.Trigger;
 import dev.vexelray.gui.core.layout.LayoutEnums.AlignItems;
 import dev.vexelray.gui.core.layout.LayoutEnums.Direction;
 import dev.vexelray.gui.core.layout.Length;
 import dev.vexelray.gui.core.style.Role;
+import dev.vexelray.gui.icons.Icon;
 import dev.vexelray.gui.keymap.Keymap;
 import dev.vexelray.gui.widget.Button;
 import dev.vexelray.gui.widget.Inspector;
@@ -46,7 +48,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The window: the box in the water on the left, and on the right the transport, the box's density and the readings. A
+ * The window: the box in the water on the left, and on the right a remote ({@link Remote}: the shoves, pause and let
+ * go again, each saying its key), the box's and the water's settings and the readings. A
  * {@code @View}, so it runs on the GUI thread, and tells {@link Physics} what is asked as messages.
  *
  * <h2>One picture of two simulations</h2>
@@ -73,22 +76,24 @@ final class Screen implements AutoCloseable {
      * are sized to show past it.
      */
     enum Shove {
-        DUNK("Dunk", "Push the box under", Key.DOWN, new Kick(0, -1.0, 0, 0, 0, 0), new Push(0, -20, 0, 0, 0, 0)),
-        TOSS("Toss", "Lift the box up", Key.UP, new Kick(0, 1.0, 0, 0, 0, 0), new Push(0, 14, 0, 0, 0, 0)),
-        LEFT("◀", "Push the box left", Key.LEFT, new Kick(-0.6, 0, 0, 0, 0, 0), new Push(-8, 0, 0, 0, 0, 0)),
-        RIGHT("▶", "Push the box right", Key.RIGHT, new Kick(0.6, 0, 0, 0, 0, 0), new Push(8, 0, 0, 0, 0, 0)),
-        TWIRL("Twirl", "Spin the box about its up", Key.T, new Kick(0, 0, 0, 0, 5, 0), new Push(0, 0, 0, 0, 40, 0)),
-        FLIP("Flip", "Lift the box, turning it over", Key.F, new Kick(0, 1.0, 0, 8, 0, 0),
+        DUNK("Dunk", Icon.ARROW_DOWN, "Push the box under", Key.DOWN, new Kick(0, -1.0, 0, 0, 0, 0), new Push(0, -20, 0, 0, 0, 0)),
+        TOSS("Toss", Icon.ARROW_UP, "Lift the box up", Key.UP, new Kick(0, 1.0, 0, 0, 0, 0), new Push(0, 14, 0, 0, 0, 0)),
+        LEFT("Push", Icon.ARROW_LEFT, "Push the box left", Key.LEFT, new Kick(-0.6, 0, 0, 0, 0, 0), new Push(-8, 0, 0, 0, 0, 0)),
+        RIGHT("Push", Icon.ARROW_RIGHT, "Push the box right", Key.RIGHT, new Kick(0.6, 0, 0, 0, 0, 0), new Push(8, 0, 0, 0, 0, 0)),
+        TWIRL("Twirl", Icon.ROTATE_CW, "Spin the box about its up", Key.T, new Kick(0, 0, 0, 0, 5, 0), new Push(0, 0, 0, 0, 40, 0)),
+        FLIP("Flip", Icon.ROTATE, "Lift the box, turning it over", Key.F, new Kick(0, 1.0, 0, 8, 0, 0),
                 new Push(0, 14, 0, 40, 0, 0));
 
         final String label;
+        final Icon icon;
         final String says;
         final Key key;
         final Kick kick;
         final Push push;
 
-        Shove(String label, String says, Key key, Kick kick, Push push) {
+        Shove(String label, Icon icon, String says, Key key, Kick kick, Push push) {
             this.label = label;
+            this.icon = icon;
             this.says = says;
             this.key = key;
             this.kick = kick;
@@ -123,6 +128,8 @@ final class Screen implements AutoCloseable {
     private final Inspector settings;
     private final Button reset;
     private final Button pause;
+    /** The pause key's icon and word, which say what a press will do. */
+    private final Remote.Face pauseFace;
     private final Sender<Push> pushing;
     private final Sender<Air> airing;
     /** The air hold's address in this tree. */
@@ -165,34 +172,40 @@ final class Screen implements AutoCloseable {
         gui.landmark("view", canvas);
         orbitControl = new OrbitControl(gui, canvas, orbit);
 
+        // The keys first, so each button can say the chord its action is bound to.
+        keys.action("physics.pause", "Pause, or run on", Shortcut.of(Key.SPACE)).sends(press, new Press(Act.PAUSE));
+        keys.action("physics.reset", "Let the box go again", Shortcut.of(Key.R)).sends(press, new Press(Act.RESET));
+
+        // The remote: the transport's two in the middle and a bottom corner, the shoves round them.
         reset = new Button(gui, "Let go again").name("transport.reset");
-        pause = new Button(gui, "Pause").name("transport.pause");
-        for (Button b : new Button[] {reset, pause}) {
-            b.node().width(Length.grow(1f));
-        }
+        pause = new Button(gui, "Pause").name("transport.pause").kind(Button.Kind.PRIMARY);
         gui.landmark("transport.reset", reset.node());
         gui.landmark("transport.pause", pause.node());
-        Node transport = gui.row().width(Length.FILL).gap(DemoLook.GAP).children(reset.node(), pause.node());
-        java.util.List<Node> shoveButtons = new java.util.ArrayList<>();
+        Remote.key(gui, reset, Icon.RESET, "Let go", chords(keys, "physics.reset"), Role.INK, Role.DIM);
+        pauseFace = Remote.key(gui, pause, Icon.PAUSE, "Pause", chords(keys, "physics.pause"), Role.ON_ACTION,
+                Role.ON_ACTION);
+        Map<Shove, Node> shoveKeys = new EnumMap<>(Shove.class);
         // Each shove is one hold with two holders, its key and its button: either holds it, and the button lights
         // while the key does.
         for (Shove s : Shove.values()) {
             Hold.Ref hold = keys.hold(s.id(), s.says, Shortcut.of(s.key));
             Button b = new Button(gui, s.label).holds(hold);
-            b.node().width(Length.grow(1f));
+            Remote.key(gui, b, s.icon, s.label, chords(keys, s.id()), Role.INK, Role.DIM);
             gui.landmark("shove." + s.name().toLowerCase(java.util.Locale.ROOT), b.node());
             holds.put(gui.address(s.id()), s);
             starts.put(s, 0L);
-            shoveButtons.add(b.node());
+            shoveKeys.put(s, b.node());
         }
         // And air from the floor under the box, while held: bubbles rising into it, out along its underside, and up.
         Hold.Ref air = keys.hold("physics.air", "Let air out of the floor under the box", Shortcut.of(Key.B));
         Button airButton = new Button(gui, "Air").holds(air);
-        airButton.node().width(Length.grow(1f));
+        Remote.key(gui, airButton, Icon.WAVE_SINE, "Air", chords(keys, "physics.air"), Role.INK, Role.DIM);
         gui.landmark("shove.air", airButton.node());
         airAddress = gui.address("physics.air");
-        shoveButtons.add(airButton.node());
-        Node shoveRow = gui.row().width(Length.FILL).gap(DemoLook.GAP).children(shoveButtons.toArray(Node[]::new));
+        Node remote = Remote.pad(gui,
+                shoveKeys.get(Shove.TWIRL), shoveKeys.get(Shove.TOSS), shoveKeys.get(Shove.FLIP),
+                shoveKeys.get(Shove.LEFT), Remote.middle(gui, pause), shoveKeys.get(Shove.RIGHT),
+                airButton.node(), shoveKeys.get(Shove.DUNK), reset.node());
         settings = new Inspector(gui).name("settings")
                 .add(new Pick<>("hull", "Box", "Shape", List.of(Hull.values()), h -> h.label))
                 .add(new Pick<>("density", "Box", "Density", DENSITIES,
@@ -212,7 +225,10 @@ final class Screen implements AutoCloseable {
                         + "each other; every two milliseconds the box tells the water where it is, and the water tells the box "
                         + "what it did to it. Floating level, it settles where Archimedes says: under by its density's share "
                         + "of its height. Shove it and watch the water push back.")
-                .width(Length.FILL).font(DemoLook.UI).textSize(DemoLook.LABEL).textColor(gui.theme().color(Role.DIM));
+                .width(Length.grow(1f)).font(DemoLook.UI).textSize(DemoLook.LABEL).textColor(gui.theme().color(Role.DIM));
+        // The remote beside what it is for, so the two old rows of buttons and the paragraph share one band.
+        Node remoteAndAbout = gui.row().width(Length.FILL).gap(DemoLook.WIDE).alignItems(AlignItems.CENTER)
+                .children(remote, about);
         Node[] readings = new Node[Line.values().length];
         for (Line line : Line.values()) {
             Node node = gui.text(" ").width(Length.FILL)
@@ -224,15 +240,14 @@ final class Screen implements AutoCloseable {
             lines.put(line, node);
             readings[line.ordinal()] = node;
         }
-        lines.get(Line.KEYS).text("Space pause · R let go again · hold ↓ dunk · ↑ toss · ← → push · T twirl · F flip · B air "
-                + "· drag to turn · wheel to zoom");
+        lines.get(Line.KEYS).text("Hold a key, or its button, to keep pushing · drag to turn · wheel to zoom");
         Node heading = gui.text("Readings").font(DemoLook.UI).textSize(DemoLook.HEADING)
                 .textColor(gui.theme().color(Role.INK));
         Node panel = gui.column().direction(Direction.COLUMN)
                 .width(Length.rem(26)).height(Length.FILL)
                 .gap(DemoLook.GAP).padding(DemoLook.WIDE, DemoLook.WIDE)
                 .background(gui.theme().color(Role.PANEL))
-                .children(transport, shoveRow, settings.node(), about, heading,
+                .children(remoteAndAbout, settings.node(), heading,
                         gui.column().direction(Direction.COLUMN).width(Length.FILL).gap(DemoLook.TIGHT)
                                 .children(readings));
 
@@ -244,9 +259,11 @@ final class Screen implements AutoCloseable {
         gui.root().direction(Direction.COLUMN)
                 .background(gui.theme().color(Role.PAGE))
                 .children(titleBar.node(), body);
+    }
 
-        keys.action("physics.pause", "Pause, or run on", Shortcut.of(Key.SPACE)).sends(press, new Press(Act.PAUSE));
-        keys.action("physics.reset", "Let the box go again", Shortcut.of(Key.R)).sends(press, new Press(Act.RESET));
+    /** What the action {@code id} is bound to now, for its button to say. */
+    private static List<Trigger> chords(Keymap keys, String id) {
+        return keys.action(id).map(keys::chords).orElse(List.of());
     }
 
     /** The window is up, and the physics lane with it: the first start. */
@@ -269,6 +286,8 @@ final class Screen implements AutoCloseable {
             case PAUSE -> {
                 paused = !paused;
                 pause.label(paused ? "Resume" : "Pause");
+                pauseFace.word().text(paused ? "Resume" : "Pause");
+                pauseFace.icon().icon(paused ? Icon.PLAY : Icon.PAUSE);
                 clock.send(new Clock(paused));
             }
             case RESET -> letGo();
