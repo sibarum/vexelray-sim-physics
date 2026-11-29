@@ -105,6 +105,11 @@ final class Screen implements AutoCloseable {
             return "physics." + name().toLowerCase(java.util.Locale.ROOT);
         }
     }
+    /**
+     * How hard the shoves are, as times their own: the kick a hold begins with and the push while it is held alike, so a
+     * harder one is both more sudden and more powerful. Chosen while the box runs, it does not let the box go again.
+     */
+    static final List<Double> STRENGTHS = List.of(1.0, 2.0, 4.0, 8.0);
     /** How far the floor's light is bent apart by colour, as times water's own. */
     static final List<Double> DISPERSIONS = List.of(1.0, 10.0, 20.0, 40.0);
     /** The water's nodes along each side offered: its particles go as the cube of it, and the step's cost with them. */
@@ -147,6 +152,7 @@ final class Screen implements AutoCloseable {
     private int nodes = Physics.NODES;
     private double cohesion = Physics.COHESION;
     private double dispersion = Physics.DISPERSION;
+    private double strength = 1;
     private boolean paused;
 
     Screen(Gui gui, Keymap keys, TitleBar titleBar, Sender<Start> start, Sender<Clock> clock,
@@ -214,6 +220,8 @@ final class Screen implements AutoCloseable {
                         d -> d == 0 ? "touching the water" : String.format("%.0f cm above it", 100 * d)))
                 .add(new Pick<>("tilt", "Box", "Turned", TILTS,
                         d -> d == 0 ? "level" : String.format("%.0f°", d)))
+                .add(new Pick<>("strength", "Box", "Shoves", STRENGTHS,
+                        s -> s == 1 ? "as they are" : String.format("%.0f × as hard", s)))
                 .add(new Pick<>("nodes", "Water", "Particles", NODES,
                         k -> String.format("%,d k", Physics.particles(k) / 1000)))
                 .add(new Pick<>("cohesion", "Water", "Holds together", COHESIONS,
@@ -270,7 +278,7 @@ final class Screen implements AutoCloseable {
     @Subscribe
     public void opened(WindowOpened m) {
         told.send(new Inspector.Values(settings.address(), Map.of("hull", hull, "density", density, "drop", drop,
-                "tilt", tilt, "nodes", nodes, "cohesion", cohesion, "dispersion", dispersion)));
+                "tilt", tilt, "strength", strength, "nodes", nodes, "cohesion", cohesion, "dispersion", dispersion)));
         clock.send(new Clock(false));
         letGo();
     }
@@ -320,20 +328,28 @@ final class Screen implements AutoCloseable {
         }
         long begun = Math.min(h.starts() - starts.get(s), 3);
         starts.put(s, h.starts());
+        Kick k0 = s.kick;
+        Kick hard = new Kick(strength * k0.du(), strength * k0.dv(), strength * k0.dw(),
+                strength * k0.dox(), strength * k0.doy(), strength * k0.doz());
         for (long k = 0; k < begun; k++) {
-            kick.send(s.kick);
+            kick.send(hard);
         }
         if (h.down() ? held.add(s) : held.remove(s)) {
-            double[] a = new double[6];
-            for (Shove on : held) {
-                Push p = on.push;
-                double[] each = {p.au(), p.av(), p.aw(), p.aox(), p.aoy(), p.aoz()};
-                for (int i = 0; i < 6; i++) {
-                    a[i] += each[i];
-                }
-            }
-            pushing.send(new Push(a[0], a[1], a[2], a[3], a[4], a[5]));
+            sendPush();
         }
+    }
+
+    /** The held shoves, summed and made as hard as chosen, told to the physics lane as the push it keeps applying. */
+    private void sendPush() {
+        double[] a = new double[6];
+        for (Shove on : held) {
+            Push p = on.push;
+            double[] each = {p.au(), p.av(), p.aw(), p.aox(), p.aoy(), p.aoz()};
+            for (int i = 0; i < 6; i++) {
+                a[i] += strength * each[i];
+            }
+        }
+        pushing.send(new Push(a[0], a[1], a[2], a[3], a[4], a[5]));
     }
 
     /**
@@ -352,6 +368,13 @@ final class Screen implements AutoCloseable {
             case "tilt" -> tilt = (Double) e.value();
             case "nodes" -> nodes = (Integer) e.value();
             case "cohesion" -> cohesion = (Double) e.value();
+            case "strength" -> {
+                strength = (Double) e.value();
+                if (!held.isEmpty()) {
+                    sendPush();
+                }
+                return;
+            }
             case "dispersion" -> {
                 dispersion = (Double) e.value();
                 light.send(new Light(dispersion));
