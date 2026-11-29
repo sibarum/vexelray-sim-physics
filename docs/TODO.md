@@ -52,7 +52,12 @@
         still lack is in vexelray-sim-fluid's TODO). At their real sizes, 1 to 12 mm, they show from up close; from the
         demo's first view they are specks.
       - **The settings panel scrolls** since the water's two rows: the light's is under the fold at the first size.
-      - **No native image and no installer**: vexelray-dist ships the fluid and rigid demos, not this one.
+      - **Built and installed locally, not shipped** (2026-11-29): `-Pnative-release` makes `physics-sim.exe` and
+        `installer.json` (in vexelray-sim-physics-demo) describes its install, which has been installed on this machine
+        from a locally served installer. vexelray-dist does not know it yet: no `apps/physics-sim`, no release, and
+        `local-apps.ps1` takes only its suite's members. Its icon is the fluid demo's, as the suite's icon canvas has
+        none for it, and its reachability metadata is the fluid demo's with its own main class, run and found
+        enough but never recorded under the tracing agent.
       - **The box's picture does not blend between steps**: its `alpha` param stays at zero, a millisecond behind,
         which shows nothing at 60 Hz but would at a slower exchange. The water's trace of it
         (`RigidTechnique.surroundings`) shows each box where its step started for the same reason; a blend there would

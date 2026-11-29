@@ -1,0 +1,11 @@
+// The executable's icon, linked into physics-sim.exe and vexelray-sim-physics-demo.exe by both native profiles.
+//
+// Ordinal 1, and it is the only icon here, because Windows shows a program's *lowest-numbered* icon resource
+// wherever it shows the program itself -- Explorer, the taskbar's pinned button, a shortcut, the Apps entry.
+// physics-sim.ico is, for now, the fluid demo's fluid-sim.ico: the suite's icon canvas has no coupled demo's yet.
+1 ICON "physics-sim.ico"
+
+// The manifest: PerMonitorV2 DPI awareness and the OS compatibility java.exe declares, so this executable is
+// drawn at the display's real pixels exactly as a JVM launch is, rather than rendered at 96 DPI and stretched by
+// Windows. Resource 1 of type 24 (RT_MANIFEST) is the one the loader reads for a process.
+1 24 "physics-sim.manifest"

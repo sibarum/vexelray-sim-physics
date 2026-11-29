@@ -1,0 +1,30 @@
+{
+  "id": "physics-sim",
+  "name": "Physics Sim",
+  "publisher": "sibarum",
+  "description": "A box in water on the VexelRay stack: the fluid and the rigid bodies, two simulations coupled both ways, live on the GPU.",
+  "version": "0.1.4-SNAPSHOT",
+
+  "repo": "sibarum/vexelray-dist",
+  "branch": "main",
+  "repoPath": "apps/physics-sim",
+  "releasesRepo": "sibarum/vexelray-dist",
+  "tagFormat": "physics-sim-v{version}",
+
+  "windows": {
+    "binaries": [
+      {
+        "name": "physics-sim",
+        "source": "target/physics-sim.exe",
+        "icon": "src/main/rc/physics-sim.ico",
+        "shortcuts": { "desktop": true, "startMenu": true, "label": "Physics Sim" }
+      },
+      {
+        "name": "physics-sim-ffmpeg-record",
+        "source": "target/physics-sim-ffmpeg-record-windows-x86_64.zip",
+        "dir": "ffmpeg-record"
+      },
+      { "name": "notices", "source": "THIRD-PARTY-NOTICES.txt" }
+    ]
+  }
+}
