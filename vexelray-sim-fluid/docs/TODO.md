@@ -109,8 +109,11 @@ cannot be fixed from here at all.
           0.08. What is left is the passes themselves, about 17 a call (four rounds of three), each a few hundredths of a
           millisecond however little it does. Merging a round's two choosing passes into one, by workgroup memory, was
           tried (2026-11-30): 0.06–0.08 ms a round against 0.12 in `SizesBenchTest`, but nothing the demo shows, run to run
-          drifting 2 ms, and it needed 32 invocations a candidate, so a cap of 16,384; not kept. Fewer rounds would be the
-          next saving to try. `SplashSizesTest` prints how many look: about 9,000 at most. At most
+          drifting 2 ms, and it needed 32 invocations a candidate, so a cap of 16,384; not kept. Fewer rounds were tried
+          too (2026-11-30): 2 and 1 cost the demo no less than 4 (23.0–23.4 and 22.7–24.2 ms against 21.3–23.0), since a
+          round after one that paired nothing does nothing already, and they recover more slowly (2: a tenth of a second
+          later at the splash; 1: about a second later, and `SizesTest` left 102 of 512 part-sized against 29); 4 kept.
+          What is left is near the run-to-run drift. `SplashSizesTest` prints how many look: about 9,000 at most. At most
           `Sizes.LOOKING` = 65,536 candidates look in a round; the rest wait a call. (Before 2026-11-30 it was 32 ms:
           part-sized particles searching at every call, then rounds repeating with nothing changed.)
         - *The demo's splashes throw little*: about a hundred parcels for a tenth of a second at the box's landing, close
