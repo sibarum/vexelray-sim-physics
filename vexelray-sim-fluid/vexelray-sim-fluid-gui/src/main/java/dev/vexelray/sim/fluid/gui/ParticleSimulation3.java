@@ -51,9 +51,10 @@ public final class ParticleSimulation3 implements AutoCloseable {
     private int sinceSort;
     /**
      * How often a simulation with particles of varying size ({@link Sizes}) splits its stirred water and brings its calm
-     * water back together, in steps.
+     * water back together, in steps: about 12 ms of the coupled demo's water. A call costs that demo about 0.74 ms, so
+     * every 16 steps cost it 2.7 ms a world step and every 32 cost it 1.7 (2026-11-30).
      */
-    public static final int SIZES_EVERY = 16;
+    public static final int SIZES_EVERY = 32;
     /** Steps since the sizes were last seen to. */
     private int sinceSizes;
     /** Whether steps have been submitted since the last wait for them: {@link #solid} writes where they read. */

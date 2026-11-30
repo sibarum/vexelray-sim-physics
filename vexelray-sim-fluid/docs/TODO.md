@@ -78,7 +78,7 @@ cannot be fixed from here at all.
         2026-11-29 (the fog went 2026-11-25, the drops before it: particles thrown clear were too light on the grid to
         reach the surface's half of rest, so they vanished).
         **Particles of varying size** (2026-11-25; `Sizes`, `Flip3Step`'s `sizes`,
-        `ParticleSimulation3.prepareWithSolid(..., true)`, a call every `SIZES_EVERY` = 16 steps): stirred water
+        `ParticleSimulation3.prepareWithSolid(..., true)`, a call every `SIZES_EVERY` = 32 steps, 16 until 2026-11-30): stirred water
         (`|D|`, the symmetric part of `C`, over `split`) halves into a free slot, down to the smallest. Calm water that is
         not whole pairs off within a node (`Sizes.NEAR`): a pair that fits under the largest merges, else the lighter
         makes the heavier whole and keeps the rest (2026-11-29; evening the two out, as at first, left about 3% part-sized
@@ -100,15 +100,16 @@ cannot be fixed from here at all.
         0.7 of a pixel, fainter by the share of the pixel it covers, a pale bead against the sky with the sun's glint.
         `SprayTest` holds the gathering. The coupled demo makes its water so (twice the slots, `Physics`' `SPLIT` to
         `WIDEST`). Left:
-        - *What it costs the coupled demo*: 24 ms a world step against 21.3 with the passes not run (world at 68%
-          against 77%, at 6 s; drawing the drops costs nothing measurable). It is per call: every 32 steps it is 23.0, every
-          64 it is 22.4, so about 0.74 ms a call, 2.7 calls a world step. A call alone costs the GPU about 0.6 ms in the
+        - *What it costs the coupled demo*: 22.9 ms a world step against 21.3 with the passes not run (world at 72%
+          against 77%, at 6 s; drawing the drops costs nothing measurable), calling them every 32 steps since 2026-11-30.
+          It is per call: every 16 steps it was 24.0, every 64 it is 22.4, so about 0.74 ms a call, 1.3 calls a world step
+          now. At 32 the splash splits less at its peak (197k particles against 225k at 0.3 s, 1,160 parcels flying
+          against 1,516) and is whole again as soon, by 0.8 s. A call alone costs the GPU about 0.6 ms in the
           demo against 0.1–0.17 in `SizesBenchTest` (`-Dflip.sweep=true`), most of it the first round's search (0.19 ms
           against 0.07 with seven times as many looking): a chain of dependent loads, 27 cells' lists walked one after
-          another, which is what suffers most when the window's drawing shares the GPU; likely, not proven. Calling every
-          32 steps takes a millisecond off, if splitting 12 ms later at a splash is acceptable; or the search parallel, a subgroup
-          a candidate and a lane a cell. (2026-11-30: a round after one that paired nothing is skipped, as it would choose
-          the same; that took 1.3 ms. Before topping up it was 32 ms.)
+          another, which is what suffers most when the window's drawing shares the GPU; likely, not proven. The search
+          made parallel, a subgroup a candidate and a lane a cell, would shorten it. (2026-11-30: a round after one that
+          paired nothing is skipped, as it would choose the same; that took 1.3 ms. Before topping up it was 32 ms.)
         - *The demo's splashes throw little*: about a hundred parcels for a tenth of a second at the box's landing, close
           over the water round it, and a toss throws a few dozen that mostly stay under the box. The drops show as fine
           pale specks among the bubbles. A harder drop, or the shoves at 4 or 8 times, throws more.
