@@ -94,7 +94,8 @@ import static dev.supirvast.vastir.build.Body.v;
  * fine drops slow and coarse ones carry on. It lands as water where the grid's mass reaches {@code land} of rest, at a
  * wall, or against the solid; and when its spread grows past {@code widest} it splits in two, as water does. Water is
  * thrown clear where the grid's mass around it is under {@code thin} of rest, or, already broken to the smallest, under
- * {@code fine}: where the surface is not drawn. Never within {@link #WALL_MARGIN} of a wall, where the grid holds less.
+ * {@code fine}: where the surface is not drawn. Never within {@link #WALL_MARGIN} of a wall or of the solid, where the
+ * grid holds less.
  *
  * <p>Not for a step with {@link Plastic3} stress or a level of detail: a split copies {@link Flip3#PARTICLE}'s fields
  * only, and moves mass between slots the level of detail does not know about.
@@ -615,6 +616,12 @@ public final class Sizes {
                 Expr inside = and(gt(at, f(Flip3.WALL + WALL_MARGIN)), lt(at, f(size[a] - 1 - Flip3.WALL - WALL_MARGIN)));
                 clear = clear == null ? inside : and(clear, inside);
             }
+            // Nor beside the solid, for the same reason: the nodes inside it hold nothing, so water against its faces
+            // would be taken for thrown, thrown, land on the face at once and be thrown again, a call after another.
+            if (solid) {
+                clear = and(clear, not(insideSolid(t, "near", bs.get("solid"), load(bs.get("x"), v(p)),
+                        load(bs.get("y"), v(p)), load(bs.get("z"), v(p)), WALL_MARGIN)));
+            }
             Expr throwing = and(and(gt(v(m), f(0)), gt(load(params, i(THIN)), f(0))), clear);
             t.when(throwing, u -> {
                 LocalVar around = u.let("around", density(u, "thin", gm, load(bs.get("x"), v(p)),
@@ -681,27 +688,32 @@ public final class Sizes {
      * box's own frame by the conjugate of its orientation, and each axis within the half extent, as the grid has it.
      */
     private static Expr insideSolid(Body t, Buffer solid, Expr x, Expr y, Expr z) {
+        return insideSolid(t, "s", solid, x, y, z, 0);
+    }
+
+    /** As above, the box grown by {@code margin} nodes on every side, its locals named from {@code name}. */
+    private static Expr insideSolid(Body t, String name, Buffer solid, Expr x, Expr y, Expr z, double margin) {
         Expr[] point = {x, y, z};
         LocalVar[] r = new LocalVar[3];
         for (int a = 0; a < 3; a++) {
-            r[a] = t.let("sr" + a, sub(point[a], load(solid, i(a))));
+            r[a] = t.let(name + "r" + a, sub(point[a], load(solid, i(a))));
         }
         LocalVar[] q = new LocalVar[3];
         for (int a = 0; a < 3; a++) {
-            q[a] = t.let("sq" + a, Body.neg(load(solid, i(3 + a))));
+            q[a] = t.let(name + "q" + a, Body.neg(load(solid, i(3 + a))));
         }
-        LocalVar qw = t.let("sqw", load(solid, i(6)));
+        LocalVar qw = t.let(name + "qw", load(solid, i(6)));
         LocalVar[] c = {
-            t.let("sc0", add(sub(mul(v(q[1]), v(r[2])), mul(v(q[2]), v(r[1]))), mul(v(qw), v(r[0])))),
-            t.let("sc1", add(sub(mul(v(q[2]), v(r[0])), mul(v(q[0]), v(r[2]))), mul(v(qw), v(r[1])))),
-            t.let("sc2", add(sub(mul(v(q[0]), v(r[1])), mul(v(q[1]), v(r[0]))), mul(v(qw), v(r[2]))))};
+            t.let(name + "c0", add(sub(mul(v(q[1]), v(r[2])), mul(v(q[2]), v(r[1]))), mul(v(qw), v(r[0])))),
+            t.let(name + "c1", add(sub(mul(v(q[2]), v(r[0])), mul(v(q[0]), v(r[2]))), mul(v(qw), v(r[1])))),
+            t.let(name + "c2", add(sub(mul(v(q[0]), v(r[1])), mul(v(q[1]), v(r[0]))), mul(v(qw), v(r[2]))))};
         Expr[] local = {
             add(v(r[0]), mul(f(2), sub(mul(v(q[1]), v(c[2])), mul(v(q[2]), v(c[1]))))),
             add(v(r[1]), mul(f(2), sub(mul(v(q[2]), v(c[0])), mul(v(q[0]), v(c[2]))))),
             add(v(r[2]), mul(f(2), sub(mul(v(q[0]), v(c[1])), mul(v(q[1]), v(c[0])))))};
         Expr inside = null;
         for (int a = 0; a < 3; a++) {
-            Expr within = lt(abs(local[a]), load(solid, i(7 + a)));
+            Expr within = lt(abs(local[a]), margin > 0 ? add(load(solid, i(7 + a)), f(margin)) : load(solid, i(7 + a)));
             inside = inside == null ? within : and(inside, within);
         }
         return inside;

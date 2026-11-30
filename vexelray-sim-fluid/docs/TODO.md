@@ -91,9 +91,13 @@ cannot be fixed from here at all.
         or under `fine` once broken to the smallest) becomes one slot standing for many drops of `Breakup.dropRadius`,
         its mass in `pm` and its `m` zero, so the step skips it. It flies with gravity and Schiller–Naumann drag at its
         drops' radius, spreads, splits in two past `widest`, and lands as water in the grid's water (`land`), at a wall,
-        or against the solid. `SizesTest` holds the flight, the drag (0.1 mm drops lose a third of 5 m/s in 16 ms,
+        or against the solid. Never thrown within `Sizes.WALL_MARGIN` of a wall or of the solid (the solid since
+        2026-11-30), where the grid holds less. `SizesTest` holds the flight, the drag (0.1 mm drops lose a third of 5 m/s in 16 ms,
         2 mm keep 99%), the landing and a parcel's split. In the splash (thin 0.15, fine 0.45, land 0.6, the demo's 10%
-        cohesion) up to about 1,500 parcels fly at once around 0.6 s, and all have landed by 1.2 s, with the mass exact.
+        cohesion) up to 32 parcels fly at once, around 0.3 s, and all have landed by 0.8 s, with the mass exact. Before
+        the solid's margin it was 1,233 at most, nearly all water against the box's faces taken for thrown, landing on the
+        face and thrown again a call later: drops that clung to the box and flickered (`SplashSizesTest` now holds that
+        under one a census is against the box; it was 41.8).
         **Drawn** (2026-11-29, `Spray`, `SprayTechnique`, `ParticleSimulation3.caustics(..., bubbles, spray)`): each
         time the light is worked out the parcels flying are gathered into the feed after the bubbles (`Spray.CAP` =
         2048), and each is drawn as up to 24 of its drops strewn through its spread, each at its own radius or at least
@@ -103,7 +107,7 @@ cannot be fixed from here at all.
         - *What it costs the coupled demo*: 22.7 ms a world step against 21.3 with the passes not run (world at 73%
           against 77%, at 6 s; drawing the drops costs nothing measurable), calling them every 32 steps since 2026-11-30
           (every 16 it was 24.0). At 32 the splash splits less at its peak (197k particles against 225k at 0.3 s, about
-          1,200 parcels flying against 1,516) and is whole again as soon, by 0.8 s. The search for partners is two passes
+          1,200 parcels flying against 1,516, most of them the box's, above) and is whole again as soon, by 0.8 s. The search for partners is two passes
           since 2026-11-30, a cell to an invocation and then a fold (`chooseCells`, `chooseBest`), where it was one walk
           of 27 cells' lists, a chain of dependent loads: in the demo the first round's search went from about 0.19 ms to
           0.08. What is left is the passes themselves, about 17 a call (four rounds of three), each a few hundredths of a
@@ -116,9 +120,10 @@ cannot be fixed from here at all.
           What is left is near the run-to-run drift. `SplashSizesTest` prints how many look: about 9,000 at most. At most
           `Sizes.LOOKING` = 65,536 candidates look in a round; the rest wait a call. (Before 2026-11-30 it was 32 ms:
           part-sized particles searching at every call, then rounds repeating with nothing changed.)
-        - *The demo's splashes throw little*: about a hundred parcels for a tenth of a second at the box's landing, close
-          over the water round it, and a toss throws a few dozen that mostly stay under the box. The drops show as fine
-          pale specks among the bubbles. A harder drop, or the shoves at 4 or 8 times, throws more.
+        - *The demo's splashes throw little*: a few dozen parcels at the box's landing (32 at most in `SplashSizesTest`),
+          close over the water round it, none within a node and a half of the box. The drops show as fine pale specks
+          among the bubbles. A harder drop, or the shoves at 4 or 8 times, throws more. Water running up the box's face
+          and thrown off its top edge is not thrown until it is clear of the margin.
         - *Pieces more than a node from any other stay part-sized* while the water around them is still (`SizesTest`:
           29 of 512 in a still lattice), and look for partners at every call; listed (`sizeCandidates`), so it is cheap.
         - *Thrown clear is judged by the grid's mass alone*: at `thin` alone (0.15) this splash throws nothing, since its
@@ -126,8 +131,6 @@ cannot be fixed from here at all.
           from the surface, would say "thrown" more surely.
         - *The drops are mostly rain's largest* (4.5 mm): the splash's water moves at a third of a metre a second, which
           breaks no finer. A real box drop throws finer spray at the edges than a 2.56 cm grid resolves.
-        - *One or two parcels linger under the box*, where the water parts from its underside and the grid holds less;
-          they land against the solid, are thrown again, and flicker.
         - *Parcels' drops part by a guessed rate* (`spread`, 0.05 of the distance flown): not from the breakup.
         - *The drops are not in the light*: they cast no shadow and are not seen in the water's reflections, and a drop
           does not refract what is behind it, only tints it.

@@ -42,7 +42,7 @@ import static dev.supirvast.vastir.build.Body.v;
  */
 public final class Spray {
 
-    /** How many parcels are shown at most. A box dropped hard throws about six hundred at once. */
+    /** How many parcels are shown at most. A box dropped into the coupled demo throws a few dozen at once. */
     public static final int CAP = 2048;
 
     /** The words before the entries: their number, then padding to a whole four. */

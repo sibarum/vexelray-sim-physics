@@ -112,7 +112,7 @@ class SplashSizesTest {
             fluid.solid(Solid.resting(0, 0, 0, 0, 0, 0));
             fluid.advance((int) Math.round(SETTLE_WATER / dt));
             fluid.load(Solid.resting(0, 0, 0, 0, 0, 0), SETTLE_WATER);
-            Census still = census(water);
+            Census still = census(water, null);
             System.out.printf("[sizes] split at %.0f/s, calm under %.0f/s; still water: %s%n", SPLIT, CALM, still);
 
             box.start(new float[] {(float) centre}, new float[] {(float) (surface + HY + DROP)},
@@ -127,21 +127,28 @@ class SplashSizesTest {
             int every = (int) Math.round(Double.parseDouble(System.getProperty("splash.every", "0.1")) / interval);
             int most = still.active;
             int mostParcels = 0;
+            int hugging = 0;
+            int counts = 0;
             for (int k = 1; k <= exchanges; k++) {
                 coupling.advance(1);
                 if (k % every == 0) {
-                    Census now = census(water);
+                    Census now = census(water, coupling.solid());
+                    hugging += now.hugging;
+                    counts++;
                     most = Math.max(most, now.active);
                     mostParcels = Math.max(mostParcels, now.parcels);
                     System.out.printf("[sizes] t=%.1f s  %s%n", k * interval, now);
                     assertEquals(total, now.mass, 1e-4 * total, "the water's mass at " + k * interval + " s");
                 }
             }
-            Census end = census(water);
-            System.out.printf("[sizes] most particles at once %d (seeded %d), most parcels %d; at the end %s%n", most,
-                    seeded, mostParcels, end);
+            Census end = census(water, coupling.solid());
+            System.out.printf("[sizes] most particles at once %d (seeded %d), most parcels %d, %.1f against the box "
+                    + "on average; at the end %s%n", most, seeded, mostParcels, (double) hugging / counts, end);
             assertEquals(0, still.parcels, "still water throws nothing clear");
             assertTrue(mostParcels > 0, "the splash throws some clear");
+            // Measured 2026-11-30: 41.8 on average, and 1,233 parcels at most, while water against the box's faces was
+            // thrown, landed on the face and was thrown again; none, and 32 at most, once it was not.
+            assertTrue(hugging < counts, "and next to none against the box: " + (double) hugging / counts);
             assertTrue(end.parcels < mostParcels / 10 + 1, "and nearly all of it has landed by the end: " + end.parcels);
             assertEquals(seeded, still.active, "still water keeps its particles whole");
             assertTrue(most > seeded * 1.02, "the splash splits some of the water: at most " + most);
@@ -152,22 +159,26 @@ class SplashSizesTest {
 
     /** What the particles are at a moment: how many, their mass, how many of each size, and how stirred. */
     private record Census(int active, double mass, int[] sizes, double[] strain, int parcels, double parcelMass,
-                          double medianDrop, double highest, int listed) {
+                          double medianDrop, double highest, int listed, int hugging) {
         @Override
         public String toString() {
             return String.format("%d particles, mass %.3f; by size 1, 1/2, 1/4, 1/8: %s; |D| 50/90/99/max %.1f %.1f %.1f %.1f;"
-                    + " %d parcels, mass %.3f, drops %.2f mm, highest %.1f nodes; %d listed to look", active, mass,
-                    Arrays.toString(sizes), strain[0], strain[1], strain[2], strain[3], parcels, parcelMass,
+                    + " %d parcels (%d against the box), mass %.3f, drops %.2f mm, highest %.1f nodes; %d listed to"
+                    + " look", active, mass, Arrays.toString(sizes), strain[0], strain[1], strain[2], strain[3],
+                    parcels, hugging, parcelMass,
                     medianDrop * 1000, highest, listed);
         }
     }
 
-    private static Census census(ParticleSimulation3 water) {
+    private static Census census(ParticleSimulation3 water, Solid solid) {
         float[] m = water.particles("m");
         float[] pm = water.particles("pm");
         float[] drop = water.particles("drop");
+        float[] xs = water.particles("x");
         float[] ys = water.particles("y");
+        float[] zs = water.particles("z");
         int parcels = 0;
+        int hugging = 0;
         double parcelMass = 0;
         double highest = 0;
         double[] drops = new double[pm.length];
@@ -175,6 +186,9 @@ class SplashSizesTest {
             if (pm[q] > 0) {
                 parcelMass += pm[q];
                 highest = Math.max(highest, ys[q]);
+                if (solid != null && outside(solid, xs[q] * CELL, ys[q] * CELL, zs[q] * CELL) < HUGGING * CELL) {
+                    hugging++;
+                }
                 drops[parcels++] = drop[q];
             }
         }
@@ -212,7 +226,31 @@ class SplashSizesTest {
                 sorted[active - 1]};
         // The counts are integers, read back as the floats of their bits; the third is how many looked for a partner.
         int listed = Float.floatToRawIntBits(water.particles("sizeCounts")[2]);
-        return new Census(active, total + parcelMass, sizes, at, parcels, parcelMass, medianDrop, highest, listed);
+        return new Census(active, total + parcelMass, sizes, at, parcels, parcelMass, medianDrop, highest, listed,
+                hugging);
+    }
+
+    /** How near the box's surface, in node spacings, a parcel counts as against it. */
+    private static final double HUGGING = 1;
+
+    /** How far a world point is outside the box's surface, in metres; zero inside it. */
+    private static double outside(Solid s, double px, double py, double pz) {
+        double[] r = {px - s.x(), py - s.y(), pz - s.z()};
+        // Into the box's frame by the conjugate quaternion: v + 2q×(q×v + w·v), with q negated.
+        double qx = -s.qx();
+        double qy = -s.qy();
+        double qz = -s.qz();
+        double qw = s.qw();
+        double cx = qy * r[2] - qz * r[1] + qw * r[0];
+        double cy = qz * r[0] - qx * r[2] + qw * r[1];
+        double cz = qx * r[1] - qy * r[0] + qw * r[2];
+        double lx = r[0] + 2 * (qy * cz - qz * cy);
+        double ly = r[1] + 2 * (qz * cx - qx * cz);
+        double lz = r[2] + 2 * (qx * cy - qy * cx);
+        double ox = Math.max(Math.abs(lx) - s.hx(), 0);
+        double oy = Math.max(Math.abs(ly) - s.hy(), 0);
+        double oz = Math.max(Math.abs(lz) - s.hz(), 0);
+        return Math.sqrt(ox * ox + oy * oy + oz * oz);
     }
 
     private static double sum(float[] values) {
