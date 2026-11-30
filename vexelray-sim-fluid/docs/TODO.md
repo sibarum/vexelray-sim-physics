@@ -107,7 +107,10 @@ cannot be fixed from here at all.
           since 2026-11-30, a cell to an invocation and then a fold (`chooseCells`, `chooseBest`), where it was one walk
           of 27 cells' lists, a chain of dependent loads: in the demo the first round's search went from about 0.19 ms to
           0.08. What is left is the passes themselves, about 17 a call (four rounds of three), each a few hundredths of a
-          millisecond however little it does; fewer rounds, or a round's passes merged, would be the next saving. At most
+          millisecond however little it does. Merging a round's two choosing passes into one, by workgroup memory, was
+          tried (2026-11-30): 0.06–0.08 ms a round against 0.12 in `SizesBenchTest`, but nothing the demo shows, run to run
+          drifting 2 ms, and it needed 32 invocations a candidate, so a cap of 16,384; not kept. Fewer rounds would be the
+          next saving to try. `SplashSizesTest` prints how many look: about 9,000 at most. At most
           `Sizes.LOOKING` = 65,536 candidates look in a round; the rest wait a call. (Before 2026-11-30 it was 32 ms:
           part-sized particles searching at every call, then rounds repeating with nothing changed.)
         - *The demo's splashes throw little*: about a hundred parcels for a tenth of a second at the box's landing, close

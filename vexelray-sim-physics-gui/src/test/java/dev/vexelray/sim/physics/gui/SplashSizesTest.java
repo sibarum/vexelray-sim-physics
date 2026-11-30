@@ -152,12 +152,13 @@ class SplashSizesTest {
 
     /** What the particles are at a moment: how many, their mass, how many of each size, and how stirred. */
     private record Census(int active, double mass, int[] sizes, double[] strain, int parcels, double parcelMass,
-                          double medianDrop, double highest) {
+                          double medianDrop, double highest, int listed) {
         @Override
         public String toString() {
             return String.format("%d particles, mass %.3f; by size 1, 1/2, 1/4, 1/8: %s; |D| 50/90/99/max %.1f %.1f %.1f %.1f;"
-                    + " %d parcels, mass %.3f, drops %.2f mm, highest %.1f nodes", active, mass, Arrays.toString(sizes),
-                    strain[0], strain[1], strain[2], strain[3], parcels, parcelMass, medianDrop * 1000, highest);
+                    + " %d parcels, mass %.3f, drops %.2f mm, highest %.1f nodes; %d listed to look", active, mass,
+                    Arrays.toString(sizes), strain[0], strain[1], strain[2], strain[3], parcels, parcelMass,
+                    medianDrop * 1000, highest, listed);
         }
     }
 
@@ -209,7 +210,9 @@ class SplashSizesTest {
         Arrays.sort(sorted);
         double[] at = {sorted[active / 2], sorted[(int) (active * 0.9)], sorted[(int) (active * 0.99)],
                 sorted[active - 1]};
-        return new Census(active, total + parcelMass, sizes, at, parcels, parcelMass, medianDrop, highest);
+        // The counts are integers, read back as the floats of their bits; the third is how many looked for a partner.
+        int listed = Float.floatToRawIntBits(water.particles("sizeCounts")[2]);
+        return new Census(active, total + parcelMass, sizes, at, parcels, parcelMass, medianDrop, highest, listed);
     }
 
     private static double sum(float[] values) {
