@@ -53,17 +53,20 @@ other over two interfaces, `CoupledFluid` and `CoupledBodies`, which -gui's `Cou
 with the two runners. An interval is a whole number of the fluid's steps, as near as that comes to the exchange asked
 for.
 
-- **The fluid's side** is a grid pass (`Flip3.gridWithSolid`): every node the box covers takes the velocity of the
-  solid's material there, so the fluid cannot enter it and is carried by it, and a wet node adds the momentum it
-  gives up to `gix, giy, giz`. Their sum over the interval, over its length, is the force; the sum of each node's
+- **The fluid's side** is a grid pass (`Flip3.gridWithSolid`): a node the box covers takes the velocity of the
+  solid's material there, but keeps whatever it had moving out through the nearest face, and a wet node within half a
+  node outside loses what it had moving in along the surface's normal (2026-11-29). So the fluid cannot enter the box,
+  slides along it and leaves it freely, and water the box overtook leaves it again under its own pressure. (Every
+  covered node once took the material's velocity outright: water the box's face overtook rode inside it, its `J`
+  frozen, which lost water at every plunge.) A wet node adds the momentum it gives up to `gix, giy, giz`. Their sum over the interval, over its length, is the force; the sum of each node's
   offset crossed with its impulse, the torque (`Flip3.solidLoad`). Pressure reaches the solid through the momentum
   the scatter put on those nodes, so buoyancy needs nothing of its own.
 - **The bodies' side** is a force and torque from outside on each box (`Boxes.EXTERNAL`), applied as each substep
   begins, beside gravity: `v += h F / m`, `L += h τ`.
 
 `FloatingBoxTest` (vexelray-sim-physics-gui, `-Pphysics`) couples a 40³ fluid and one box every two milliseconds (every one at first; the two settle the same): a box at
-half the water's density, let go on the surface, settles a quarter of a cell deeper than Archimedes says (the solid
-is the nodes inside it), with the water's lift 70.7 N against its weight of 70.6 N. The root `docs/TODO.md` has what
+half the water's density, let go on the surface, settles 0.09 of a cell higher than Archimedes says, with the water's
+lift equal to its weight, 70.6 N. (It was a quarter of a cell deep while the solid was only the nodes inside it.) The root `docs/TODO.md` has what
 is left.
 
 ## The coupled demo

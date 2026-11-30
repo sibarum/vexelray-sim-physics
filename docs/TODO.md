@@ -5,11 +5,11 @@
 - [ ] **What the boundary contract and the floating box (2026-11-18) left.** Built: sim-core's `Solid` and `Load`;
       `Flip3.gridWithSolid` and `ParticleSimulation3.solid`/`load` on the fluid's side; `Boxes.EXTERNAL` and
       `BoxSimulation.load`/`solid` on the bodies'; `FloatingBoxTest` (`-Pphysics`, 25 s on the GPU), where a box at
-      half the water's density settles a quarter of a cell deep of where Archimedes puts it, its lift 70.7 N against
-      70.6 N. Left:
-      - **The solid is the nodes inside it**, so its surface is where a node falls, and the box sits a quarter of a
-        cell deep: at 40³, 6.5 mm of an 8 cm draft. A boundary at the box's true surface (each node's share of it
-        covered, or the particles kept out at the advect) would take that out.
+      half the water's density settles 0.09 of a cell high of where Archimedes puts it, its lift equal to its weight
+      (a quarter of a cell deep before the band outside the solid, 2026-11-29). Left:
+      - **The solid's surface is half a node of band** (`Flip3.BAND`): wet nodes within it may not move toward the box.
+        Half was the first tried, not tuned; where a node falls against the surface still moves the box by a fraction
+        of a cell. Each node's share of the box covered would be the finer boundary.
       - **One solid, a box.** The `solid` buffer holds one; a ship is several, and spheres need their own inside.
       - **The coupling holds one body.** `Coupling` (vexelray-sim-physics-core, 2026-11-18) runs the exchange over
         `CoupledFluid` and `CoupledBodies`, met in -gui by `CoupledWater` and `CoupledBoxes`; it couples the one body
@@ -32,13 +32,35 @@
         out; fewer particles a cell, as the fluid demo's control has it, would halve the water's share.
       - **The box sinks lower the longer it runs**: untouched, the default slab is 17.7 mm under Archimedes' height at
         12 s and 39 mm at 95 s, its lift equal to its weight all the while, so the water's surface is what falls (the
-        water compressing, or losing particles). `FloatingBoxTest`'s quarter cell is the first seconds only.
+        water compressing, or losing particles). Less since the band (2026-11-29): +0.1 mm at 3 s and 13.4 mm under at
+        16 s, against 14.0 and 22.7 mm before; after two dunks, 18.9 mm at 16 s against 42.2 mm. It still falls, so
+        `J` likely drifts from how crowded the particles really are (walls put particles back by hand, as the solid
+        once did, without touching their `J`).
       - **A box heavier than the water rests about 2 cm above the water's floor** (+21.7 mm at 6 s, lift equal to
         weight): the water under it, held by the solid's nodes, is not squeezed out, or only slowly.
+      - **A box driven to the floor makes no jet over it** (seen 2026-11-29). Before the band, the slab lifted clear and
+        dunked at 1.4 m/s stopped on the floor, the water ran out to the walls, a spike rose where the walls' waves met
+        in the far corner, and nothing rose over the box: water its face overtook rode inside it, its `J` frozen. With
+        the band (the grid lets that water out, and the water slides off the box) the same keys throw the box to 85 cm,
+        not 52, it strikes at 4.8 m/s, and the plunge throws spray, piles the water high round the box and runs it back
+        over; but still no jet from the middle, where the 30 cm slab is. A narrower body, or a finer grid, might show
+        one; at 40³ a jet would be a cell or two across. **Keeping particles out at the advect was tried first
+        (2026-11-29) and made it worse**: each particle that ended inside was put
+        out through the nearest face that kept it inside the walls, its velocity into that face dropped. The dunk looked
+        the same, and the box went 1.7 cm deeper. But the water lost more volume: the box was 32.9 mm under Archimedes
+        untouched at 16 s against 22.7 mm, and 67.6 mm after two dunks against 42.2 mm. A likely cause, not shown: pressure
+        comes from `J` alone, which a particle moved by hand keeps, so particles piled on the face take less room than
+        they should. Lowering a pushed particle's `J` to what the grid's mass says (rest mass over the mass where it is)
+        sealed the box onto the floor instead: no water under it, the water over it pressing it down at −225 N, its
+        hydrostatic weight, for good. Water the grid cannot put back into a gap under a cell high is what the swallowed
+        water had been hiding; the box's own floor lets it sit flush. The band works through velocities instead, so `J`
+        follows. Whether a box flush on the floor can still seal there with it is not yet tried.
       - **The water holds a box pulled out of it hard**: a 1.8 m/s throw (the demo's shoves, 2026-11-20) is 0.17 m/s
         a tenth of a second later, and a spin of 8 rad/s about a plank's length dies by 7°. Some of that is added mass
         and drag; how much is the solid's nodes taking the water with them, as a no-slip wall, would want a test
         against a known added mass. The shoves are sized to show past it (`Screen.Shove`: a kick as a hold begins, then a steady push while held).
+        Since the band (2026-11-29) the water outside slides along the box, and nothing rides inside it: a toss held
+        0.4 s lifts the slab to 85 cm, where it reached 52. The shoves may now be too strong; not re-measured.
       - **The water looks thick** (2026-11-20). Two causes found, each now a choice in the demo:
         - *It held together as if its surface tension were strong*: `J·p = B·(1 − J)` pulls a stretched particle back as
           hard as a squeezed one pushes. `Flip3.params`' `cohesion` keeps a share of that pull; the demo keeps 10%. A

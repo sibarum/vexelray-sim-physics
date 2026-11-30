@@ -150,8 +150,9 @@ class FloatingBoxTest {
             assertTrue(Double.isFinite(height), "the box's height is a number");
             assertTrue(Math.abs(solid.qw()) > 0.99, "the box floats flat, not turned over: " + solid);
             // Measured 2026-11-18 at 40³: a quarter of a cell deep (6.5 mm of an 8 cm draft), settled within a fifth of a
-            // cell. The fluid sees the box as the nodes inside it, so its surface is where a node falls, and it sits a
-            // little deep; half a cell is the most that should cost.
+            // cell, while the fluid saw the box as the nodes inside it. With the band outside it (Flip3.BAND, 2026-11-29),
+            // 0.09 of a cell high. Where a node falls against the surface still moves it; half a cell is the most that
+            // should cost.
             assertEquals(expected, height, CELL / 2, "the box floats where Archimedes says, to within half a cell");
             assertEquals(bodyMass * G, lift, 0.05 * bodyMass * G, "the water holds up its weight, on average");
             assertTrue(highest - lowest < CELL / 2, "and it has settled: it moves less than half a cell in a second");

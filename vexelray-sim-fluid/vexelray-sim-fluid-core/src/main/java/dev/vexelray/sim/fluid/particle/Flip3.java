@@ -31,6 +31,8 @@ import static dev.supirvast.vastir.build.Body.mod;
 import static dev.supirvast.vastir.build.Body.mul;
 import static dev.supirvast.vastir.build.Body.neg;
 import static dev.supirvast.vastir.build.Body.not;
+import static dev.supirvast.vastir.build.Body.or;
+import static dev.supirvast.vastir.build.Body.sqrt;
 import static dev.supirvast.vastir.build.Body.sub;
 import static dev.supirvast.vastir.build.Body.toFloat;
 import static dev.supirvast.vastir.build.Body.toInt;
@@ -287,9 +289,10 @@ public final class Flip3 {
     }
 
     /**
-     * {@link #grid}, or {@link #gridWithTension}, with a {@link Solid} in the fluid: every node the solid's box covers takes
-     * the velocity of the solid's material there, so the fluid cannot enter it and is carried by it, and a wet node adds
-     * the momentum it gives up to {@code gix, giy, giz}, {@code m·(v − v_solid)}: the impulse the fluid gave the solid
+     * {@link #grid}, or {@link #gridWithTension}, with a {@link Solid} in the fluid: a node the solid's box covers takes
+     * the velocity of the solid's material there, keeping what it had moving out, and a wet node just outside loses what
+     * it had moving in ({@link #solidNode}), so the fluid cannot enter it, and what it overtook leaves it. A wet node adds
+     * the momentum it gives up to {@code gix, giy, giz}, {@code m·(v − v')}: the impulse the fluid gave the solid
      * there. Those accumulate over steps until whoever reads them sets them to zero ({@link #solidLoad}). The solid is
      * {@link #SOLID_WORDS} words in node units ({@link #solid}); one with no extent covers nothing.
      */
@@ -366,51 +369,121 @@ public final class Flip3 {
     public static final List<Buffer> TENSION_SOLID_GRID_BUFFERS = bind(TENSION_SOLID_GRID_NAMES);
 
     /**
-     * The node at {@code at}, if the solid covers it: its momentum given up to the solid, if it has mass, and its
-     * velocity the solid's. The node's offset from the centre is turned into the box's own frame by the conjugate of its
-     * orientation, {@code r + 2a × (a × r + w r)} with {@code a = −q}, and it is inside where each axis is within the
-     * half extent.
+     * How far outside the solid's surface, in node spacings, a wet node still may not move toward it. A node is inside
+     * where its centre is, so the solid as the nodes see it stops up to a node short of its true surface; the band puts
+     * the wall the water meets back near that surface.
+     */
+    static final float BAND = 0.5f;
+
+    /**
+     * The node at {@code at}, against the solid. Its offset {@code r} from the centre is {@code Rᵀr} in the solid's own
+     * frame, with {@code R} the matrix of its orientation. Against the solid's material there, {@code u + ω × r}:
+     * <ul>
+     * <li>a node inside takes the material's velocity, except that wet, it keeps what it had moving out through the
+     *     nearest face, so water the solid overtook leaves it again under its own pressure instead of riding inside;</li>
+     * <li>a wet node outside within {@link #BAND} of the surface loses only what it had moving toward it, along the
+     *     surface's normal there: water meets a wall it cannot enter, and slides along it and leaves it freely.</li>
+     * </ul>
+     * A wet node adds the momentum it gave up to the impulse.
      */
     private static void solidNode(Body t, Buffer solid, Buffer[] impulse, LocalVar node, LocalVar[] at, LocalVar mass,
                                   LocalVar[] vel) {
+        LocalVar qx = t.let("sqx", load(solid, i(3)));
+        LocalVar qy = t.let("sqy", load(solid, i(4)));
+        LocalVar qz = t.let("sqz", load(solid, i(5)));
+        LocalVar qw = t.let("sqw", load(solid, i(6)));
+        LocalVar[] rot = {
+            t.let("sR", sub(f(1), mul(f(2), add(mul(v(qy), v(qy)), mul(v(qz), v(qz)))))),
+            t.let("sR", mul(f(2), sub(mul(v(qx), v(qy)), mul(v(qw), v(qz))))),
+            t.let("sR", mul(f(2), add(mul(v(qx), v(qz)), mul(v(qw), v(qy))))),
+            t.let("sR", mul(f(2), add(mul(v(qx), v(qy)), mul(v(qw), v(qz))))),
+            t.let("sR", sub(f(1), mul(f(2), add(mul(v(qx), v(qx)), mul(v(qz), v(qz)))))),
+            t.let("sR", mul(f(2), sub(mul(v(qy), v(qz)), mul(v(qw), v(qx))))),
+            t.let("sR", mul(f(2), sub(mul(v(qx), v(qz)), mul(v(qw), v(qy))))),
+            t.let("sR", mul(f(2), add(mul(v(qy), v(qz)), mul(v(qw), v(qx))))),
+            t.let("sR", sub(f(1), mul(f(2), add(mul(v(qx), v(qx)), mul(v(qy), v(qy))))))};
         LocalVar[] r = new LocalVar[3];
         for (int a = 0; a < 3; a++) {
             r[a] = t.let("sr", sub(toFloat(v(at[a])), load(solid, i(a))));
         }
-        LocalVar[] q = new LocalVar[3];
-        for (int a = 0; a < 3; a++) {
-            q[a] = t.let("sq", neg(load(solid, i(3 + a))));
-        }
-        LocalVar qw = t.let("sqw", load(solid, i(6)));
-        LocalVar[] c = {
-            t.let("sc", add(sub(mul(v(q[1]), v(r[2])), mul(v(q[2]), v(r[1]))), mul(v(qw), v(r[0])))),
-            t.let("sc", add(sub(mul(v(q[2]), v(r[0])), mul(v(q[0]), v(r[2]))), mul(v(qw), v(r[1])))),
-            t.let("sc", add(sub(mul(v(q[0]), v(r[1])), mul(v(q[1]), v(r[0]))), mul(v(qw), v(r[2]))))};
-        Expr[] local = {
-            add(v(r[0]), mul(f(2), sub(mul(v(q[1]), v(c[2])), mul(v(q[2]), v(c[1]))))),
-            add(v(r[1]), mul(f(2), sub(mul(v(q[2]), v(c[0])), mul(v(q[0]), v(c[2]))))),
-            add(v(r[2]), mul(f(2), sub(mul(v(q[0]), v(c[1])), mul(v(q[1]), v(c[0])))))};
+        LocalVar[] local = new LocalVar[3];
+        LocalVar[] half = new LocalVar[3];
+        LocalVar[] off = new LocalVar[3];
         Expr inside = null;
         for (int a = 0; a < 3; a++) {
-            Expr within = lt(abs(local[a]), load(solid, i(7 + a)));
+            local[a] = t.let("sl", add(mul(v(rot[a]), v(r[0])), add(mul(v(rot[3 + a]), v(r[1])),
+                    mul(v(rot[6 + a]), v(r[2])))));
+            half[a] = t.let("sh", load(solid, i(7 + a)));
+            // From the nearest point of the solid, in its own frame: zero inside.
+            off[a] = t.let("sd", sub(v(local[a]), clamp(v(local[a]), neg(v(half[a])), v(half[a]))));
+            Expr within = lt(abs(v(local[a])), v(half[a]));
             inside = inside == null ? within : and(inside, within);
         }
-        t.when(inside, in -> {
-            // The material's velocity there: u + ω × r, in node units a second.
-            LocalVar[] omega = {in.let("so", load(solid, i(13))), in.let("so", load(solid, i(14))),
-                    in.let("so", load(solid, i(15)))};
-            LocalVar[] moving = {
-                in.let("sv", add(load(solid, i(10)), sub(mul(v(omega[1]), v(r[2])), mul(v(omega[2]), v(r[1]))))),
-                in.let("sv", add(load(solid, i(11)), sub(mul(v(omega[2]), v(r[0])), mul(v(omega[0]), v(r[2]))))),
-                in.let("sv", add(load(solid, i(12)), sub(mul(v(omega[0]), v(r[1])), mul(v(omega[1]), v(r[0])))))};
-            in.when(gt(v(mass), f(EMPTY)), wet -> {
+        LocalVar away = t.let("saway", sqrt(add(mul(v(off[0]), v(off[0])), add(mul(v(off[1]), v(off[1])),
+                mul(v(off[2]), v(off[2]))))));
+        LocalVar isIn = t.let("sin", f(0));
+        t.when(inside, in -> in.set(isIn, f(1)));
+        LocalVar wet = t.let("swet", f(0));
+        t.when(gt(v(mass), f(EMPTY)), w -> w.set(wet, f(1)));
+        Expr band = and(not(gt(v(isIn), f(0))), and(gt(v(wet), f(0)), and(gt(v(away), f(0)), lt(v(away), f(BAND)))));
+        t.when(or(gt(v(isIn), f(0)), band), near -> {
+            // The outward normal in the solid's frame: from the nearest point outside, through the nearest face inside.
+            LocalVar[] normal = new LocalVar[3];
+            for (int a = 0; a < 3; a++) {
+                normal[a] = near.let("sn", div(v(off[a]), max(v(away), f(EMPTY))));
+            }
+            near.when(gt(v(isIn), f(0)), in -> {
+                LocalVar best = in.let("sb", f(Float.MAX_VALUE));
                 for (int a = 0; a < 3; a++) {
-                    wet.store(impulse[a], v(node), add(load(impulse[a], v(node)),
-                            mul(v(mass), sub(v(vel[a]), v(moving[a])))));
+                    for (int s = -1; s <= 1; s += 2) {
+                        int axis = a;
+                        float sign = s;
+                        LocalVar depth = in.let("sk", sub(v(half[a]), mul(f(sign), v(local[a]))));
+                        in.when(lt(v(depth), v(best)), face -> {
+                            face.set(best, v(depth));
+                            for (int e = 0; e < 3; e++) {
+                                face.set(normal[e], f(e == axis ? sign : 0));
+                            }
+                        });
+                    }
+                }
+            });
+            LocalVar[] n = new LocalVar[3];
+            for (int e = 0; e < 3; e++) {
+                n[e] = near.let("snw", add(mul(v(rot[3 * e]), v(normal[0])), add(mul(v(rot[3 * e + 1]), v(normal[1])),
+                        mul(v(rot[3 * e + 2]), v(normal[2])))));
+            }
+            // The material's velocity there: u + ω × r, in node units a second.
+            LocalVar[] omega = {near.let("so", load(solid, i(13))), near.let("so", load(solid, i(14))),
+                    near.let("so", load(solid, i(15)))};
+            LocalVar[] moving = {
+                near.let("sv", add(load(solid, i(10)), sub(mul(v(omega[1]), v(r[2])), mul(v(omega[2]), v(r[1]))))),
+                near.let("sv", add(load(solid, i(11)), sub(mul(v(omega[2]), v(r[0])), mul(v(omega[0]), v(r[2]))))),
+                near.let("sv", add(load(solid, i(12)), sub(mul(v(omega[0]), v(r[1])), mul(v(omega[1]), v(r[0])))))};
+            Expr along = null;
+            for (int e = 0; e < 3; e++) {
+                Expr part = mul(sub(v(vel[e]), v(moving[e])), v(n[e]));
+                along = along == null ? part : add(along, part);
+            }
+            LocalVar outward = near.let("sout", along);
+            LocalVar[] next = new LocalVar[3];
+            for (int e = 0; e < 3; e++) {
+                // Outside: what moved toward it dropped. Inside: the material's, and wet, what moved out kept.
+                next[e] = near.let("snext", sub(v(vel[e]), mul(min(v(outward), f(0)), v(n[e]))));
+            }
+            near.when(gt(v(isIn), f(0)), in -> {
+                for (int e = 0; e < 3; e++) {
+                    in.set(next[e], add(v(moving[e]), mul(mul(v(wet), max(v(outward), f(0))), v(n[e]))));
+                }
+            });
+            near.when(gt(v(wet), f(0)), w -> {
+                for (int a = 0; a < 3; a++) {
+                    w.store(impulse[a], v(node), add(load(impulse[a], v(node)),
+                            mul(v(mass), sub(v(vel[a]), v(next[a])))));
                 }
             });
             for (int a = 0; a < 3; a++) {
-                in.set(vel[a], v(moving[a]));
+                near.set(vel[a], v(next[a]));
             }
         });
     }
