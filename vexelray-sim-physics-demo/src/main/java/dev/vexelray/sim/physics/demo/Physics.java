@@ -71,7 +71,13 @@ public final class Physics implements AutoCloseable {
     static final double WIDTH = 1;
     private static final double G = 9.81;
     private static final double WATER = 1000;
-    private static final int PPC = 8;
+    /**
+     * Particles a cell: four, every other octant ({@link #octant}). Measured 2026-11-30 against eight, at 40 nodes:
+     * the splash throws as much (42 parcels at most against 24), the box floats as near Archimedes (0.03 of a cell
+     * against 0.09), in about 60% of the time ({@code SplashSizesTest} with {@code -Dsplash.ppc},
+     * {@code FloatingBoxTest} with {@code -Dfloat.ppc}).
+     */
+    private static final int PPC = 4;
     /** The water's depth at rest, in metres: 14 cells at 40 nodes. */
     private static final double DEPTH = 14.0 / (NODES - 1);
     /** The share of its pull a stretched particle keeps at first: as {@link Screen} starts it. */
@@ -93,7 +99,7 @@ public final class Physics implements AutoCloseable {
     private static final double WIDEST = 0.5;
 
     /**
-     * The water's particles at {@code nodes} along each side: eight a cell, filling the box inside its walls to
+     * The water's particles at {@code nodes} along each side: {@link #PPC} a cell, filling the box inside its walls to
      * {@link #DEPTH}.
      */
     static int particles(int nodes) {
@@ -511,8 +517,8 @@ public final class Physics implements AutoCloseable {
     }
 
     /**
-     * The water at rest: eight particles a cell, jittered, filling the box to {@link #DEPTH}; then as many empty slots,
-     * in the middle of the box, as no water is at rest.
+     * The water at rest: {@link #PPC} particles a cell, jittered, filling the box to {@link #DEPTH}; then as many empty
+     * slots, in the middle of the box, as no water is at rest.
      */
     private float[][] particles() {
         int inside = n - 3;
@@ -542,8 +548,14 @@ public final class Physics implements AutoCloseable {
         return m;
     }
 
+    private static final int[] TETRAHEDRON = {0, 3, 5, 6};
+
+    /** Where in its cell particle {@code s} of {@link #PPC} starts along {@code axis}: in its own octant, jittered. */
     private static float octant(int s, int axis, Random random) {
-        return (((s >> axis) & 1) + 0.25f + 0.5f * random.nextFloat()) / 2;
+        // Four a cell take every other octant, a tetrahedron's, so each axis has two below its middle and two above:
+        // the first four octants would leave the top half of every cell empty along z.
+        int o = PPC == 4 ? TETRAHEDRON[s] : s;
+        return (((o >> axis) & 1) + 0.25f + 0.5f * random.nextFloat()) / 2;
     }
 
     /** After the lane has stopped: the keepers, the simulations, the feeds, then the context. */

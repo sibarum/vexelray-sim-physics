@@ -15,7 +15,7 @@ final class Messages {
     /**
      * Start again: the water still, and a box of {@code hull}'s size let go above it, at {@code density} kilograms a
      * cubic metre, its lowest corner {@code drop} metres above the surface, turned {@code tilt} degrees about the axis
-     * across the tank's depth. The water is {@code nodes} along each side, its particles eight a cell, and a stretched
+     * across the tank's depth. The water is {@code nodes} along each side, its particles four a cell, and a stretched
      * particle keeps {@code cohesion} of its pull (Flip3's params). A sample.
      */
     static final Topic<Start> START_TOPIC = Topic.state(Start.class);

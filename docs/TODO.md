@@ -29,7 +29,11 @@
         0.40 ms once the laptop GPU has clocked down under a minute of it: the same headless as in the demo, so neither
         the picture nor the compute queue the demo is lent costs anything measurable. Recording an exchange as one
         submission (namespaced buffers, above), the body's state and load passed on the device, would take the idle
-        out; fewer particles a cell, as the fluid demo's control has it, would halve the water's share.
+        out. **Four particles a cell since 2026-11-30**, where it was eight (`Physics.PPC`, seeded every other octant):
+        at 40 nodes a world step is 11.5 to 13 ms, the world at 91 to 100% of real time, against 22.7 ms and 73%; the
+        splash throws as much, and the box floats as near Archimedes. Fewer nodes instead (32, 74k particles at eight)
+        lost the splash, which is the grid's to resolve. The menu's 48 nodes at four a cell (135k) is now about what
+        40 at eight cost.
       - **The box sinks lower the longer it runs**: untouched, the default slab is 17.7 mm under Archimedes' height at
         12 s and 39 mm at 95 s, its lift equal to its weight all the while, so the water's surface is what falls (the
         water compressing, or losing particles). Less since the band (2026-11-29): +0.1 mm at 3 s and 13.4 mm under at

@@ -29,12 +29,12 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @Tag("physics")
 class SplashSizesTest {
 
-    private static final int N = 40;
+    private static final int N = Integer.getInteger("splash.nodes", 40);
     private static final double CELL = 1.0 / (N - 1);
     private static final double G = 9.81;
     private static final double WATER = 1000;
-    private static final int PPC = 8;
-    private static final int DEPTH = 14;
+    private static final int PPC = Integer.getInteger("splash.ppc", 8);
+    private static final int DEPTH = (int) Math.round(14.0 / 39 * (N - 1));
     private static final float LARGEST = 1f / PPC;
 
     /** The box: 30 cm square, 16 cm high, half the water's density, dropped from 35 cm over the surface. */
@@ -262,6 +262,7 @@ class SplashSizesTest {
     }
 
     private static float octant(int s, int axis, Random random) {
-        return (((s >> axis) & 1) + 0.25f + 0.5f * random.nextFloat()) / 2;
+        int o = PPC == 4 ? new int[] {0, 3, 5, 6}[s] : s;          // four a cell: every other octant
+        return (((o >> axis) & 1) + 0.25f + 0.5f * random.nextFloat()) / 2;
     }
 }

@@ -39,7 +39,7 @@ class FloatingBoxTest {
     private static final double CELL = 1.0 / (N - 1);
     private static final double G = 9.81;
     private static final double WATER = 1000;
-    private static final int PPC = 8;
+    private static final int PPC = Integer.getInteger("float.ppc", 8);
     /** The water's depth at rest, in cells. */
     private static final int DEPTH = 14;
 
@@ -161,6 +161,8 @@ class FloatingBoxTest {
 
     /** Where in its cell a particle starts, one octant each of eight, jittered, as the demo's three-dimensional water. */
     private static float octant(int s, int axis, Random random) {
-        return (((s >> axis) & 1) + 0.25f + 0.5f * random.nextFloat()) / 2;
+        // Four a cell take every other octant, a tetrahedron's, so each axis has two below its middle and two above.
+        int o = PPC == 4 ? new int[] {0, 3, 5, 6}[s] : s;
+        return (((o >> axis) & 1) + 0.25f + 0.5f * random.nextFloat()) / 2;
     }
 }
