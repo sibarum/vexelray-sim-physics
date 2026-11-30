@@ -78,6 +78,23 @@ class SizesBenchTest {
                 runner.finish();
                 System.out.printf("[sizes bench] a whole call, as one submission: %.3f ms%n",
                         (System.nanoTime() - start) / 1e6 / ROUNDS);
+                // And each call alone, waited for, as a call between a demo's steps runs: its passes' latency, not their
+                // throughput.
+                long alone = 0;
+                for (int k = 0; k < ROUNDS; k++) {
+                    long from = System.nanoTime();
+                    runner.run(step.sizes()).await();
+                    alone += System.nanoTime() - from;
+                }
+                long oneStep = 0;
+                List<Pass> clearOnly = step.sizes().subList(0, 1);
+                for (int k = 0; k < ROUNDS; k++) {
+                    long from = System.nanoTime();
+                    runner.run(clearOnly).await();
+                    oneStep += System.nanoTime() - from;
+                }
+                System.out.printf("[sizes bench] a call alone, waited for: %.3f ms; one pass alone: %.3f ms%n",
+                        alone / 1e6 / ROUNDS, oneStep / 1e6 / ROUNDS);
                 int[] counts = runner.read("sizeCounts");
                 int parts = 0;
                 int active = 0;

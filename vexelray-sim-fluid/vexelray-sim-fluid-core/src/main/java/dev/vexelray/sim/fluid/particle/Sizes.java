@@ -140,6 +140,12 @@ public final class Sizes {
     /** Rounds of choosing and pairing a call. */
     public static final int ROUNDS = 4;
 
+    /**
+     * The counts a call keeps ({@code sizeCounts}): the free slots, the slots claimed, the particles listed to look for a
+     * partner, then the pairs each round made.
+     */
+    static final int COUNTS = 3 + ROUNDS;
+
     /** Two masses within this share of the largest are the same size, and a pair that sums to within it of the largest fits. */
     static final float SAME = 1e-3f;
 
@@ -218,7 +224,7 @@ public final class Sizes {
         into.put("sizeHeads", new BufferSpec("sizeHeads", I32, nodes));
         into.put("sizeNext", new BufferSpec("sizeNext", I32, particles));
         into.put("sizeFree", new BufferSpec("sizeFree", I32, particles));
-        into.put("sizeCounts", new BufferSpec("sizeCounts", I32, 3));
+        into.put("sizeCounts", new BufferSpec("sizeCounts", I32, COUNTS));
         into.put("sizeCandidates", new BufferSpec("sizeCandidates", I32, particles));
         into.put("sizeChoice", new BufferSpec("sizeChoice", I32, particles));
         into.put("sizeParams", new BufferSpec("sizeParams", F32, PARAM_COUNT));
@@ -238,7 +244,7 @@ public final class Sizes {
     static List<Pass> passes(int nx, int ny, int nz, int particles, boolean solid) {
         int nodes = nx * ny * nz;
         List<Pass> out = new ArrayList<>();
-        out.add(pass("sizeClear", clear(nodes), Math.max(nodes, 3), "sizeHeads", "sizeCounts"));
+        out.add(pass("sizeClear", clear(nodes), Math.max(nodes, COUNTS), "sizeHeads", "sizeCounts"));
         out.add(pass("sizeList", list(nx, ny, nz), particles,
                 "x", "y", "z", "m", "pm", "sizeHeads", "sizeNext", "sizeFree", "sizeCounts", "sizeChoice"));
         out.add(pass("sizeClaim", claim(), particles, with(SLOT, "sizeFree", "sizeCounts", "sizeChoice",
@@ -248,13 +254,11 @@ public final class Sizes {
                 "sizeParams");
         out.add(pass("sizeFly", fly(nx, ny, nz, solid), particles, flying));
         for (int round = 0; round < ROUNDS; round++) {
-            if (round > 0) {
-                out.add(pass("sizeReset" + round, reset(), particles, "sizeChoice"));
-            }
-            out.add(pass("sizeChoose" + round, choose(nx, ny, nz), particles,
+            out.add(pass("sizeChoose" + round, choose(nx, ny, nz, round), particles,
                     with(Flip3.PARTICLE, "sizeHeads", "sizeNext", "sizeChoice", "sizeParams", "sizeCandidates",
                             "sizeCounts")));
-            out.add(pass("sizePair" + round, pair(), particles, with(Flip3.PARTICLE, "sizeChoice", "sizeParams")));
+            out.add(pass("sizePair" + round, pair(round), particles, with(Flip3.PARTICLE, "sizeChoice", "sizeParams",
+                    "sizeCounts")));
         }
         return List.copyOf(out);
     }
@@ -300,7 +304,7 @@ public final class Sizes {
         Body b = new Body();
         LocalVar c = b.let("c", new Expr.InvocationId());
         b.when(lt(v(c), i(nodes)), t -> t.store(bs.get("sizeHeads"), v(c), i(0)));
-        b.when(lt(v(c), i(3)), t -> t.store(bs.get("sizeCounts"), v(c), i(0)));
+        b.when(lt(v(c), i(COUNTS)), t -> t.store(bs.get("sizeCounts"), v(c), i(0)));
         return function("sizeClear", b);
     }
 
@@ -683,9 +687,13 @@ public final class Sizes {
      * calm particle it touches to pair with this round, as the class says, written to its choice as that slot plus one;
      * zero for none. The candidates are listed, not found among all the slots, so the few that look are side by side:
      * scattered through the water, a few percent of them had nearly every group of invocations wait on its one looking.
-     * Every other slot's choice is zero from the list or {@link #reset}.
+     * A candidate's choice is written every round it runs, zero for none, so none is left from the round before; every
+     * other slot's is what {@link #list} and {@link #claim} left, which no pair returns: a claim is a stirred
+     * particle's, which no candidate chooses, of a slot that was free, which is no candidate. After the first round,
+     * nothing is done if the round before paired nothing: nothing has changed since, so every choice would be what it
+     * was, and none returned.
      */
-    static Function choose(int nx, int ny, int nz) {
+    static Function choose(int nx, int ny, int nz, int round) {
         Bound bs = Bound.of(with(Flip3.PARTICLE, "sizeHeads", "sizeNext", "sizeChoice", "sizeParams", "sizeCandidates",
                 "sizeCounts"));
         Buffer params = bs.get("sizeParams");
@@ -695,7 +703,9 @@ public final class Sizes {
         Buffer ms = bs.get("m");
         Body b = new Body();
         LocalVar entry = b.let("entry", new Expr.InvocationId());
-        b.when(lt(v(entry), load(bs.get("sizeCounts"), i(2))), t -> {
+        Expr looking = lt(v(entry), load(bs.get("sizeCounts"), i(2)));
+        Expr worth = round == 0 ? looking : and(looking, gt(load(bs.get("sizeCounts"), i(3 + round - 1)), i(0)));
+        b.when(worth, t -> {
             LocalVar p = t.let("p", load(bs.get("sizeCandidates"), v(entry)));
             LocalVar best = t.let("best", i(0));
             LocalVar mp = t.let("mp", load(ms, v(p)));
@@ -781,21 +791,13 @@ public final class Sizes {
         return function("sizeChoose", b);
     }
 
-    /** One invocation a slot: its choice zeroed, before a round after the first ({@link #list} zeroes it for the first). */
-    static Function reset() {
-        Bound bs = Bound.of("sizeChoice");
-        Body b = new Body();
-        LocalVar p = b.let("p", new Expr.InvocationId());
-        b.when(lt(v(p), new Expr.InvocationCount()), t -> t.store(bs.get("sizeChoice"), v(p), i(0)));
-        return function("sizeReset", b);
-    }
-
     /**
      * One invocation a slot: where two particles chose each other ({@link #choose}), the lower slot merges them or makes
-     * one whole, writing both, as the class says. No other invocation reads either.
+     * one whole, writing both, as the class says. No other invocation reads either. Each pair counted, the round's count
+     * in {@code sizeCounts}, which the next round's {@link #choose} reads.
      */
-    static Function pair() {
-        Bound bs = Bound.of(with(Flip3.PARTICLE, "sizeChoice", "sizeParams"));
+    static Function pair(int round) {
+        Bound bs = Bound.of(with(Flip3.PARTICLE, "sizeChoice", "sizeParams", "sizeCounts"));
         Buffer params = bs.get("sizeParams");
         Buffer ms = bs.get("m");
         String[] carried = carried();
@@ -806,6 +808,7 @@ public final class Sizes {
             // chose > p is q ≥ p, and a slot never chooses itself: so p is the lower of the two.
             t.when(gt(v(chose), v(p)), r -> r.when(eq(load(bs.get("sizeChoice"), sub(v(chose), i(1))),
                     add(v(p), i(1))), u -> {
+                u.fetchAtomic("paired", AtomicOp.ADD, bs.get("sizeCounts"), i(3 + round), i(1));
                 LocalVar q = u.let("q", sub(v(chose), i(1)));
                 LocalVar mp = u.let("mp", load(ms, v(p)));
                 LocalVar mq = u.let("mq", load(ms, v(q)));

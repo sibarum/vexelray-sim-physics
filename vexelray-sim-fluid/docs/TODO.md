@@ -100,10 +100,15 @@ cannot be fixed from here at all.
         0.7 of a pixel, fainter by the share of the pixel it covers, a pale bead against the sky with the sun's glint.
         `SprayTest` holds the gathering. The coupled demo makes its water so (twice the slots, `Physics`' `SPLIT` to
         `WIDEST`). Left:
-        - *What it costs the coupled demo*: 25 ms a world step against 21 without (world at 65% against 79%, at 6 s).
-          A call of the passes on the demo's still water is 0.155 ms on the GPU alone (`SizesBenchTest`,
-          `-Dflip.sweep=true`), about 0.3 ms a world step, so most of the 4 ms is not the passes' own work; not yet
-          found. (Before topping up, it was 32 ms: part-sized particles searching for partners at every call.)
+        - *What it costs the coupled demo*: 24 ms a world step against 21.3 with the passes not run (world at 68%
+          against 77%, at 6 s; drawing the drops costs nothing measurable). It is per call: every 32 steps it is 23.0, every
+          64 it is 22.4, so about 0.74 ms a call, 2.7 calls a world step. A call alone costs the GPU about 0.6 ms in the
+          demo against 0.1–0.17 in `SizesBenchTest` (`-Dflip.sweep=true`), most of it the first round's search (0.19 ms
+          against 0.07 with seven times as many looking): a chain of dependent loads, 27 cells' lists walked one after
+          another, which is what suffers most when the window's drawing shares the GPU; likely, not proven. Calling every
+          32 steps takes a millisecond off, if splitting 12 ms later at a splash is acceptable; or the search parallel, a subgroup
+          a candidate and a lane a cell. (2026-11-30: a round after one that paired nothing is skipped, as it would choose
+          the same; that took 1.3 ms. Before topping up it was 32 ms.)
         - *The demo's splashes throw little*: about a hundred parcels for a tenth of a second at the box's landing, close
           over the water round it, and a toss throws a few dozen that mostly stay under the box. The drops show as fine
           pale specks among the bubbles. A harder drop, or the shoves at 4 or 8 times, throws more.
