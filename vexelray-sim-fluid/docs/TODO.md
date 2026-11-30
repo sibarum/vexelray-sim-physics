@@ -74,29 +74,41 @@ cannot be fixed from here at all.
         - *The water does not feel them*, and they are not in the light, its reflections, or the floor's caustics.
         - *Only the coupled demo draws them.* The fluid demo's 3D run (`BoxRun`) would need `caustics(..., Bubbles.CAP)`,
           the bubbles in its `Grid`, and a `BubbleTechnique` in its view.
-      - **Thrown water is not drawn** (the fog went 2026-11-25, the drops before it): particles thrown clear are too light
-        on the grid to reach the surface's half of rest, so they vanish. The plan is particles of varying size, then
-        parcels, then drawing them. Done (2026-11-25): **particles of varying size** (`Sizes`, `Flip3Step`'s `sizes`,
+      - **Thrown water: particles of varying size, parcels of drops, and the drops drawn**, in the coupled demo since
+        2026-11-29 (the fog went 2026-11-25, the drops before it: particles thrown clear were too light on the grid to
+        reach the surface's half of rest, so they vanished).
+        **Particles of varying size** (2026-11-25; `Sizes`, `Flip3Step`'s `sizes`,
         `ParticleSimulation3.prepareWithSolid(..., true)`, a call every `SIZES_EVERY` = 16 steps): stirred water
-        (`|D|`, the symmetric part of `C`, over `split`) halves into a free slot, down to the smallest; calm water
-        (under `calm`) that touches evens out and becomes one where together it fits under the largest. Mass, momentum,
-        the centre of mass and `Σ m·J` are kept on every call (`SizesTest`, CPU and GPU). `SplashSizesTest`
-        (`-Pphysics`): still water's `|D|` stays under 2/s, a box dropped from 35 cm stirs it to 10–19/s; at a split of
-        8/s and calm under 3/s the impact splits 153k particles to 223k within 0.1 s, most straight to an eighth, and
-        they are back to 158k, all near the largest, by 0.7 s, with the mass exact. Left:
-        - *Not in the demos yet*: neither demo makes its water with sizes, nor has the slots to spare (twice the water).
-        - *What it costs is not measured*: the splash test's 10.3 s against 9.2 s both run the passes.
-        - *About 3% too many particles stay* after a splash: pairs between half and the largest even out and never fit
-          together (1.5 of the largest is two of 0.75). A trio merging, or evening toward whole multiples, would end it.
+        (`|D|`, the symmetric part of `C`, over `split`) halves into a free slot, down to the smallest. Calm water that is
+        not whole pairs off within a node (`Sizes.NEAR`): a pair that fits under the largest merges, else the lighter
+        makes the heavier whole and keeps the rest (2026-11-29; evening the two out, as at first, left about 3% part-sized
+        for good and spread it through calm water). Mass, momentum, the centre of mass and `Σ m·J` are kept on every call
+        (`SizesTest`, CPU and GPU). `SplashSizesTest` (`-Pphysics`): still water's `|D|` stays under 2/s, a box dropped
+        from 35 cm stirs it to 10–19/s; at a split of 8/s and calm under 3/s the impact splits 153k particles to 225k
+        within 0.1 s, most straight to an eighth, and they are back to 153.6k by 0.8 s and 153,517 at 4 s (278 not
+        whole), with the mass exact.
         **Parcels** (2026-11-25, `Sizes.withParcels`, `Sizes.fly`): water thrown clear (grid mass under `thin` of rest,
         or under `fine` once broken to the smallest) becomes one slot standing for many drops of `Breakup.dropRadius`,
         its mass in `pm` and its `m` zero, so the step skips it. It flies with gravity and Schiller–Naumann drag at its
         drops' radius, spreads, splits in two past `widest`, and lands as water in the grid's water (`land`), at a wall,
         or against the solid. `SizesTest` holds the flight, the drag (0.1 mm drops lose a third of 5 m/s in 16 ms,
         2 mm keep 99%), the landing and a parcel's split. In the splash (thin 0.15, fine 0.45, land 0.6, the demo's 10%
-        cohesion) up to about 600 parcels fly at once around 0.6 s, a twentieth of a percent of the water, and all but one
-        or two have landed by 1.5 s, with the mass exact. Left:
-        - *Next: drawing them*, as their drops, down to about a pixel, blended into the water's surface.
+        cohesion) up to about 1,500 parcels fly at once around 0.6 s, and all have landed by 1.2 s, with the mass exact.
+        **Drawn** (2026-11-29, `Spray`, `SprayTechnique`, `ParticleSimulation3.caustics(..., bubbles, spray)`): each
+        time the light is worked out the parcels flying are gathered into the feed after the bubbles (`Spray.CAP` =
+        2048), and each is drawn as up to 24 of its drops strewn through its spread, each at its own radius or at least
+        0.7 of a pixel, fainter by the share of the pixel it covers, a pale bead against the sky with the sun's glint.
+        `SprayTest` holds the gathering. The coupled demo makes its water so (twice the slots, `Physics`' `SPLIT` to
+        `WIDEST`). Left:
+        - *What it costs the coupled demo*: 25 ms a world step against 21 without (world at 65% against 79%, at 6 s).
+          A call of the passes on the demo's still water is 0.155 ms on the GPU alone (`SizesBenchTest`,
+          `-Dflip.sweep=true`), about 0.3 ms a world step, so most of the 4 ms is not the passes' own work; not yet
+          found. (Before topping up, it was 32 ms: part-sized particles searching for partners at every call.)
+        - *The demo's splashes throw little*: about a hundred parcels for a tenth of a second at the box's landing, close
+          over the water round it, and a toss throws a few dozen that mostly stay under the box. The drops show as fine
+          pale specks among the bubbles. A harder drop, or the shoves at 4 or 8 times, throws more.
+        - *Pieces more than a node from any other stay part-sized* while the water around them is still (`SizesTest`:
+          29 of 512 in a still lattice), and look for partners at every call; listed (`sizeCandidates`), so it is cheap.
         - *Thrown clear is judged by the grid's mass alone*: at `thin` alone (0.15) this splash throws nothing, since its
           split water stays in sheets; `fine` is what finds it. Ihmsen's neighbour count, or the particle's motion away
           from the surface, would say "thrown" more surely.
@@ -105,6 +117,9 @@ cannot be fixed from here at all.
         - *One or two parcels linger under the box*, where the water parts from its underside and the grid holds less;
           they land against the solid, are thrown again, and flicker.
         - *Parcels' drops part by a guessed rate* (`spread`, 0.05 of the distance flown): not from the breakup.
+        - *The drops are not in the light*: they cast no shadow and are not seen in the water's reflections, and a drop
+          does not refract what is behind it, only tints it.
+        - *Not in the fluid demo*: its 3D run (`BoxRun`) would need sizes, the slots, and bubbles before spray.
         - *Not with `Plastic3` or the level of detail* (`Flip3Step` refuses the first; the second keeps slots by group).
         - *Objects carving their volume* from the water is set aside until this works.
       - **The columns at the walls and under a solid are filled, not found.** Their crossing is the grid's (less mass

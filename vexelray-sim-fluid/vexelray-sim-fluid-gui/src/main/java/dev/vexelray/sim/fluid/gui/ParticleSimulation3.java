@@ -527,6 +527,37 @@ public final class ParticleSimulation3 implements AutoCloseable {
         return new Caustics(accelerator, runner.resident("gm"), nx(), ny(), nz(), restMass, map, photons, source);
     }
 
+    /**
+     * As above, and the water thrown clear, as many parcels as {@code spray} at most, gathered after the bubbles
+     * ({@link Spray}) each time the light is worked out, for {@link SprayTechnique} to draw. None for zero.
+     *
+     * @throws IllegalStateException if there is spray to keep and the simulation was made without particles of
+     *                               varying size, which are what throws it
+     */
+    public Caustics caustics(double restMass, int map, int photons, int bubbles, int spray) {
+        if (spray <= 0) {
+            return caustics(restMass, map, photons, bubbles);
+        }
+        if (!sizes) {
+            throw new IllegalStateException("only a simulation with particles of varying size throws water clear");
+        }
+        if (bubbles <= 0 || !onGpu()) {
+            throw new IllegalStateException("spray is kept after the bubbles, on the GPU");
+        }
+        Bubbles.Source source = new Bubbles.Source(runner.resident("x"), runner.resident("y"), runner.resident("z"),
+                runner.resident("u"), runner.resident("v"), runner.resident("w"), runner.resident("m"),
+                runner.resident("gu"), runner.resident("gv"), runner.resident("gw"), particles(), bubbles);
+        Spray.Source thrown = new Spray.Source(runner.resident("x"), runner.resident("y"), runner.resident("z"),
+                runner.resident("pm"), runner.resident("drop"), runner.resident("spread"), particles(), spray);
+        return new Caustics(accelerator, runner.resident("gm"), nx(), ny(), nz(), restMass, map, photons, source,
+                thrown);
+    }
+
+    /** One of the particles' fields written as {@code values} has it, every slot's: for tests, which set up a moment. */
+    void poke(String field, float[] values) {
+        write(field, values);
+    }
+
     /** Blocks until every step taken so far has finished: the dependency between the kernels and a draw. */
     public void finish() {
         runner.finish();

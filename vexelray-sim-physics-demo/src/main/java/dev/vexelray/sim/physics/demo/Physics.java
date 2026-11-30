@@ -14,7 +14,9 @@ import dev.vexelray.sim.core.gui.FeedKeeper;
 import dev.vexelray.sim.fluid.gui.Caustics;
 import dev.vexelray.sim.fluid.gui.Bubbles;
 import dev.vexelray.sim.fluid.gui.ParticleSimulation3;
+import dev.vexelray.sim.fluid.gui.Spray;
 import dev.vexelray.sim.fluid.particle.Flip3;
+import dev.vexelray.sim.fluid.particle.Sizes;
 import dev.vexelray.sim.physics.CoupledBodies;
 import dev.vexelray.sim.physics.Coupling;
 import dev.vexelray.sim.physics.demo.Messages.Clock;
@@ -74,6 +76,21 @@ public final class Physics implements AutoCloseable {
     private static final double DEPTH = 14.0 / (NODES - 1);
     /** The share of its pull a stretched particle keeps at first: as {@link Screen} starts it. */
     static final double COHESION = 0.1;
+
+    /**
+     * The water's particles split where a splash stirs it faster than {@link #SPLIT} a second, down to an eighth, and come
+     * back together where it is calmer than {@link #CALM} ({@link Sizes}); water thrown clear, where the grid holds under
+     * {@link #THIN} of rest (under {@link #FINE} once broken to an eighth), flies as parcels of drops, which land again
+     * over {@link #LAND} of rest, spread by {@link #SPREAD} of the way they fly, and halve past {@link #WIDEST} nodes
+     * across. As {@code SplashSizesTest} has them.
+     */
+    private static final double SPLIT = 8;
+    private static final double CALM = 3;
+    private static final double THIN = 0.15;
+    private static final double FINE = 0.45;
+    private static final double LAND = 0.6;
+    private static final double SPREAD = 0.05;
+    private static final double WIDEST = 0.5;
 
     /**
      * The water's particles at {@code nodes} along each side: eight a cell, filling the box inside its walls to
@@ -180,7 +197,7 @@ public final class Physics implements AutoCloseable {
         if (water == null || s.nodes() != n) {
             make(s.nodes());
         }
-        water.load(particles(), new float[3][particles], mass(), waterParams());
+        water.load(particles(), new float[3][2 * particles], mass(), waterParams());
         caustics.emptyBubbles();                                     // the air the water held before, gone with it
         fluid.solid(Solid.resting(0, 0, 0, 0, 0, 0));                 // nothing in the water while it settles
         fluid.advance((int) Math.round(SETTLE / dt));
@@ -377,7 +394,10 @@ public final class Physics implements AutoCloseable {
         cell = WIDTH / (n - 1);
         depth = depthCells(n);
         particles = particles(n);
-        water = new ParticleSimulation3(ParticleSimulation3.prepareWithSolid(context, n, n, n, particles));
+        // Twice the water's slots: the rest empty, for the splits to take.
+        water = new ParticleSimulation3(ParticleSimulation3.prepareWithSolid(context, n, n, n, 2 * particles, true));
+        water.sizes(Sizes.withParcels(Sizes.params(1.0 / PPC, 1.0 / (8 * PPC), SPLIT, CALM, 0.5, 1), cell,
+                ParticleSimulation3.SIZES_EVERY, THIN, FINE, LAND, SPREAD, WIDEST));
         double fall = fall();
         dt = Flip3.stableStep(5 * fall * 5 * fall, 1, 2.5 * fall, 0.3);
         fluid = new CoupledWater(water, dt, cell, WATER, 1);
@@ -385,7 +405,7 @@ public final class Physics implements AutoCloseable {
             box = new BoxSimulation(context, new BoxStep(1, 1));
         }
         coupling = new Coupling(fluid, new Held(new CoupledBoxes(box, Physics::boxParams)), 0, EXCHANGE);
-        caustics = water.caustics(1, Caustics.MAP, Caustics.PHOTONS, Bubbles.CAP);
+        caustics = water.caustics(1, Caustics.MAP, Caustics.PHOTONS, Bubbles.CAP, Spray.CAP);
         waterFeed = feeds.buffers(SLOTS, FeedKeeper.bytes(caustics.words()), writer);
         waterKeeper = caustics.keeper(waterFeed);
         generations.put(++generation, waterFeed);
@@ -397,7 +417,8 @@ public final class Physics implements AutoCloseable {
             boxFeed = feeds.buffers(SLOTS, FeedKeeper.bytes(box.shownWords()), writer);
             boxKeeper = FeedKeeper.beside(box.accelerator(), box.shown(), boxFeed);
         }
-        shown.send(new Shown(generation, waterFeed, boxFeed, n, caustics.map(), caustics.bubbles(), WIDTH));
+        shown.send(new Shown(generation, waterFeed, boxFeed, n, caustics.map(), caustics.bubbles(), caustics.spray(),
+                WIDTH));
     }
 
     /** The window draws generation {@code id} now: the water's feeds before it are closed, as nothing will show them. */
@@ -489,10 +510,16 @@ public final class Physics implements AutoCloseable {
         return Flip3.params(dt, 0, -G / cell, 0, 25 * fall * fall, 1, 0, cohesion);
     }
 
-    /** The water at rest: eight particles a cell, jittered, filling the box to {@link #DEPTH}. */
+    /**
+     * The water at rest: eight particles a cell, jittered, filling the box to {@link #DEPTH}; then as many empty slots,
+     * in the middle of the box, as no water is at rest.
+     */
     private float[][] particles() {
         int inside = n - 3;
-        float[][] at = new float[3][particles];
+        float[][] at = new float[3][2 * particles];
+        for (int a = 0; a < 3; a++) {
+            java.util.Arrays.fill(at[a], particles, 2 * particles, (n - 1) / 2f);
+        }
         Random random = new Random(1);
         int p = 0;
         for (int layer = 0; layer < inside; layer++) {
@@ -510,8 +537,8 @@ public final class Physics implements AutoCloseable {
     }
 
     private float[] mass() {
-        float[] m = new float[particles];
-        java.util.Arrays.fill(m, 1f / PPC);
+        float[] m = new float[2 * particles];
+        java.util.Arrays.fill(m, 0, particles, 1f / PPC);
         return m;
     }
 

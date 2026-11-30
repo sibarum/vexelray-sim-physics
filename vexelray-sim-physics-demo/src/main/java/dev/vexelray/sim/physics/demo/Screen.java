@@ -24,6 +24,7 @@ import dev.vexelray.sim.core.gui.Orbit;
 import dev.vexelray.sim.core.gui.OrbitControl;
 import dev.vexelray.sim.core.gui.Pick;
 import dev.vexelray.sim.fluid.gui.BubbleTechnique;
+import dev.vexelray.sim.fluid.gui.SprayTechnique;
 import dev.vexelray.sim.fluid.gui.SurfaceTechnique;
 import dev.vexelray.sim.physics.demo.Messages.Act;
 import dev.vexelray.sim.physics.demo.Messages.Air;
@@ -406,14 +407,24 @@ final class Screen implements AutoCloseable {
         SurfaceTechnique.Surroundings around = new SurfaceTechnique.Surroundings(
                 RigidTechnique.surroundings(Shape.BOXES, "boxes", SurfaceTechnique.SURROUNDINGS_BINDING, 1, extent),
                 light[0], light[1], light[2], RigidTechnique.ambient());
-        SurfaceTechnique.Grid grid = new SurfaceTechnique.Grid(s.nodes(), s.nodes(), s.nodes(), 1, s.light(), s.bubbles());
+        SurfaceTechnique.Grid grid = new SurfaceTechnique.Grid(s.nodes(), s.nodes(), s.nodes(), 1, s.light(), s.bubbles(),
+                s.spray());
         SurfaceTechnique water = new SurfaceTechnique(grid, orbit, RigidTechnique.FOCAL_LENGTH, around);
         box.depth(water.depthNear(), water.depthFar());
         // The air the water traps, as bubbles rising through it and floating on it, through the same lens and depth.
         BubbleTechnique bubbles = new BubbleTechnique(grid, orbit, RigidTechnique.FOCAL_LENGTH, water.depthNear(),
                 water.depthFar(), light);
         Surface.Rgb sky = SurfaceTechnique.sky();
-        TechniqueView made = TechniqueView.of(params, box, water, bubbles)
+        TechniqueView made;
+        if (s.spray() > 0) {
+            // The water thrown clear, as its drops, likewise.
+            SprayTechnique spray = new SprayTechnique(grid, orbit, RigidTechnique.FOCAL_LENGTH, water.depthNear(),
+                    water.depthFar(), light);
+            made = TechniqueView.of(params, box, water, bubbles, spray).bind(spray, SprayTechnique.GRID, s.water());
+        } else {
+            made = TechniqueView.of(params, box, water, bubbles);
+        }
+        made = made
                 .bind(box, RigidTechnique.SHOWN, s.box())
                 .bind(water, SurfaceTechnique.GRID, s.water())
                 .bind(water, SurfaceTechnique.SURROUNDINGS, s.box())

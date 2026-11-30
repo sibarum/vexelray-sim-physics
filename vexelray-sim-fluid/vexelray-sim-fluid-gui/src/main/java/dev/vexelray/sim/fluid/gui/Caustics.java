@@ -154,6 +154,11 @@ public final class Caustics implements AutoCloseable {
     private final ResidentBuffer next;
     private final ResidentBuffer contacts;
     private final ResidentBuffer choice;
+    /** The fluid the thrown water is gathered from, or null for none; and the count of it gathered, null with it. */
+    private final Spray.Source spray;
+    private final ResidentBuffer sprayCounter;
+    /** A node's spacing in metres, as the last run gave it, which the spray's drops are counted by. */
+    private final ResidentBuffer sprayParams;
     private final DispatchSequence emptied;
     private final DispatchSequence sequence;
     private Completion last;
@@ -181,7 +186,17 @@ public final class Caustics implements AutoCloseable {
     /** As above, and the bubbles ({@link Bubbles}) made from and moved with {@code bubbles}' fluid, if it is not null. */
     Caustics(Accelerator accelerator, ResidentBuffer mass, int nx, int ny, int nz, double restMass, int map,
              int photons, Bubbles.Source bubbles) {
+        this(accelerator, mass, nx, ny, nz, restMass, map, photons, bubbles, null);
+    }
+
+    /**
+     * As above, and the water thrown clear ({@link Spray}), gathered from {@code spray}'s parcels and kept after the
+     * bubbles, if it is not null.
+     */
+    Caustics(Accelerator accelerator, ResidentBuffer mass, int nx, int ny, int nz, double restMass, int map,
+             int photons, Bubbles.Source bubbles, Spray.Source spray) {
         this.bubbles = bubbles;
+        this.spray = spray;
         this.accelerator = accelerator;
         this.nx = nx;
         this.ny = ny;
@@ -334,6 +349,33 @@ public final class Caustics implements AutoCloseable {
             choice = null;
             emptied = null;
         }
+        if (spray != null) {
+            // The parcels flying now, gathered after the bubbles.
+            int cap = spray.cap();
+            int offset = words(nx, ny, nz, map) + Bubbles.words(bubbles(), columns);
+            sprayCounter = accelerator.allocate(I32, 1);
+            sprayParams = accelerator.allocateReadout(F32, 1);
+            sprayParams.poke(new int[] {Float.floatToRawIntBits((float) cell)});
+            KernelHandle clearSpray = register(Spray.clear(cap, offset), List.of(
+                    column("shown", 0, F32, words()), column("counter", 1, I32, 1)));
+            List<KernelColumn> gatherColumns = new ArrayList<>();
+            for (int k = 0; k < Spray.PARCEL.length; k++) {
+                gatherColumns.add(column(Spray.PARCEL[k], k, F32, spray.particles()));
+            }
+            gatherColumns.add(column("shown", Spray.PARCEL.length, F32, words()));
+            gatherColumns.add(column("counter", Spray.PARCEL.length + 1, I32, 1));
+            gatherColumns.add(column("sprayParams", Spray.PARCEL.length + 2, F32, 1));
+            KernelHandle gather = register(Spray.gather(cap, offset, restMass), gatherColumns);
+            List<ResidentBuffer> gatherBuffers = new ArrayList<>(spray.buffers());
+            gatherBuffers.add(shown);
+            gatherBuffers.add(sprayCounter);
+            gatherBuffers.add(sprayParams);
+            steps.dispatch(clearSpray, List.of(shown, sprayCounter), cap)
+                    .dispatch(gather, gatherBuffers, spray.particles());
+        } else {
+            sprayCounter = null;
+            sprayParams = null;
+        }
         sequence = steps
                 .dispatch(clear, List.of(counts), texels)
                 .dispatch(clearFaces, List.of(faceCounts), faceTexels)
@@ -367,7 +409,30 @@ public final class Caustics implements AutoCloseable {
     /** The words this keeps a step in. */
     public int words() {
         return words(nx, ny, nz, map)
-                + (bubbles != null ? Bubbles.words(bubbles.cap(), nx * nz) : 0);
+                + (bubbles != null ? Bubbles.words(bubbles.cap(), nx * nz) : 0)
+                + (spray != null ? Spray.words(spray.cap()) : 0);
+    }
+
+    /** How many parcels of thrown water this keeps at most, after the bubbles: none if it keeps none. */
+    public int spray() {
+        return spray != null ? spray.cap() : 0;
+    }
+
+    /**
+     * The thrown water as the last run left it, as it is shown: {@link Spray#SHOWN} words an entry, an empty one's
+     * drop radius zero. A readback, for tests.
+     */
+    float[] shownSpray() {
+        if (last != null) {
+            last.await();
+        }
+        int[] words = shown.read();
+        int offset = words(nx, ny, nz, map) + Bubbles.words(bubbles(), nx * nz) + Spray.HEADER;
+        float[] out = new float[Spray.SHOWN * spray.cap()];
+        for (int k = 0; k < out.length; k++) {
+            out[k] = Float.intBitsToFloat(words[offset + k]);
+        }
+        return out;
     }
 
     /** Texels along a side of the floor's map. */
@@ -458,6 +523,9 @@ public final class Caustics implements AutoCloseable {
             words[PARAM_WORDS - 1] = Float.floatToRawIntBits(1f);
         }
         params.poke(words);
+        if (sprayParams != null) {
+            sprayParams.poke(new int[] {Float.floatToRawIntBits((float) metres)});
+        }
         last = sequence.run();
     }
 
@@ -582,7 +650,7 @@ public final class Caustics implements AutoCloseable {
             buffer.close();
         }
         for (ResidentBuffer buffer : java.util.Arrays.asList(counter, state, traits, bubbleParams, heads, next, choice,
-                contacts)) {
+                contacts, sprayCounter, sprayParams)) {
             if (buffer != null) {
                 buffer.close();
             }

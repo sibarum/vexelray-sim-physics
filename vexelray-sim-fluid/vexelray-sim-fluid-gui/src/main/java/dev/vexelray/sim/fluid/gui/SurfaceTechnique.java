@@ -81,30 +81,40 @@ public final class SurfaceTechnique implements RenderTechnique {
      * it. With {@code light} above zero, each slot also holds the light the surface gathers on the pool's floor
      * after the grid, {@code light × light} texels a colour ({@link Caustics}), which the lining shows; and with
      * {@code bubbles} above zero, that many bubbles' slots after that ({@link Bubbles}), which
-     * {@link BubbleTechnique} draws. Bubbles are kept only with the light.
+     * {@link BubbleTechnique} draws; and with {@code spray} above zero, that many parcels of thrown water after those
+     * ({@link Spray}), which {@link SprayTechnique} draws. Both are kept only with the light.
      */
-    public record Grid(int nx, int ny, int nz, double restMass, int light, int bubbles) {
+    public record Grid(int nx, int ny, int nz, double restMass, int light, int bubbles, int spray) {
 
         public Grid {
-            if (bubbles > 0 && light <= 0) {
-                throw new IllegalArgumentException("bubbles are kept after the light, so they need the light");
+            if ((bubbles > 0 || spray > 0) && light <= 0) {
+                throw new IllegalArgumentException("bubbles and spray are kept after the light, so they need the light");
             }
+        }
+
+        /** A grid kept with its light and bubbles, and no spray. */
+        public Grid(int nx, int ny, int nz, double restMass, int light, int bubbles) {
+            this(nx, ny, nz, restMass, light, bubbles, 0);
         }
 
         /** A grid kept with its light and no bubbles. */
         public Grid(int nx, int ny, int nz, double restMass, int light) {
-            this(nx, ny, nz, restMass, light, 0);
+            this(nx, ny, nz, restMass, light, 0, 0);
         }
 
         /** A grid kept alone: the floor lit evenly. */
         public Grid(int nx, int ny, int nz, double restMass) {
-            this(nx, ny, nz, restMass, 0, 0);
+            this(nx, ny, nz, restMass, 0, 0, 0);
         }
 
         /** The words a step of this grid takes. */
         public int words() {
-            return light > 0 ? Caustics.words(nx, ny, nz, light) + Bubbles.words(bubbles, nx * nz)
-                    : nx * ny * nz;
+            return light > 0 ? sprayOffset() + Spray.words(spray) : nx * ny * nz;
+        }
+
+        /** Where in a step the spray's words begin: after the light and the bubbles. */
+        int sprayOffset() {
+            return Caustics.words(nx, ny, nz, light) + Bubbles.words(bubbles, nx * nz);
         }
     }
 

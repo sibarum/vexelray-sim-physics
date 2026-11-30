@@ -75,7 +75,9 @@
         Bubbles are drawn since 2026-11-23: air the water traps
         where it strikes itself, rising, floating and gathering into clumps (`Bubbles`, `BubbleTechnique`; what they
         still lack is in vexelray-sim-fluid's TODO). At their real sizes, 1 to 12 mm, they show from up close; from the
-        demo's first view they are specks.
+        demo's first view they are specks. Water thrown clear is drawn since 2026-11-29, as drops (`SprayTechnique`):
+        the demo's water is made with particles of varying size and parcels of drops (`Sizes`), at a cost of 25 ms a
+        world step against 21 (what is left of it, and how little these splashes throw, is in vexelray-sim-fluid's TODO).
       - **The settings panel scrolls** since the water's two rows: the light's is under the fold at the first size.
       - **Built and installed locally, not shipped** (2026-11-29): `-Pnative-release` makes `physics-sim.exe` and
         `installer.json` (in vexelray-sim-physics-demo) describes its install, which has been installed on this machine
