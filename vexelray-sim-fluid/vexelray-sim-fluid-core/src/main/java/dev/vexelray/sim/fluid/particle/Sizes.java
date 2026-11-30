@@ -30,6 +30,7 @@ import static dev.supirvast.vastir.build.Body.i;
 import static dev.supirvast.vastir.build.Body.load;
 import static dev.supirvast.vastir.build.Body.lt;
 import static dev.supirvast.vastir.build.Body.max;
+import static dev.supirvast.vastir.build.Body.mod;
 import static dev.supirvast.vastir.build.Body.mul;
 import static dev.supirvast.vastir.build.Body.not;
 import static dev.supirvast.vastir.build.Body.or;
@@ -146,12 +147,29 @@ public final class Sizes {
      */
     static final int COUNTS = 3 + ROUNDS;
 
+    /** The cells a candidate looks in: its own and the 26 around it. */
+    static final int CELLS = 27;
+
+    /**
+     * How many candidates look for partners in a round at most; the rest wait for the next call. Each takes
+     * {@link #CELLS} words of each of the two buffers a round's cells are kept in.
+     */
+    static final int LOOKING = 65536;
+
+    /** How many invocations walk the cells of a round, each taking one candidate-and-cell after another. */
+    static final int WORKERS = 65536;
+
+    /** The candidates looking in a round at most, for {@code particles} slots. */
+    static int looking(int particles) {
+        return Math.min(particles, LOOKING);
+    }
+
     /** Two masses within this share of the largest are the same size, and a pair that sums to within it of the largest fits. */
     static final float SAME = 1e-3f;
 
     /** The buffers that are integers; the rest are floats. */
     private static final Set<String> INTS = Set.of("sizeHeads", "sizeNext", "sizeFree", "sizeCounts", "sizeChoice",
-            "sizeCandidates");
+            "sizeCandidates", "sizeCellBest");
 
     private Sizes() {
     }
@@ -226,6 +244,9 @@ public final class Sizes {
         into.put("sizeFree", new BufferSpec("sizeFree", I32, particles));
         into.put("sizeCounts", new BufferSpec("sizeCounts", I32, COUNTS));
         into.put("sizeCandidates", new BufferSpec("sizeCandidates", I32, particles));
+        int looking = looking(particles);
+        into.put("sizeCellBest", new BufferSpec("sizeCellBest", I32, looking * CELLS));
+        into.put("sizeCellScore", new BufferSpec("sizeCellScore", F32, looking * CELLS));
         into.put("sizeChoice", new BufferSpec("sizeChoice", I32, particles));
         into.put("sizeParams", new BufferSpec("sizeParams", F32, PARAM_COUNT));
         for (String field : PARCEL) {
@@ -253,10 +274,14 @@ public final class Sizes {
         String[] flying = solid ? with(SLOT, "gm", "params", "sizeParams", "solid") : with(SLOT, "gm", "params",
                 "sizeParams");
         out.add(pass("sizeFly", fly(nx, ny, nz, solid), particles, flying));
+        int looking = looking(particles);
+        int workers = Math.min(looking * CELLS, WORKERS);
         for (int round = 0; round < ROUNDS; round++) {
-            out.add(pass("sizeChoose" + round, choose(nx, ny, nz, round), particles,
-                    with(Flip3.PARTICLE, "sizeHeads", "sizeNext", "sizeChoice", "sizeParams", "sizeCandidates",
-                            "sizeCounts")));
+            out.add(pass("sizeChooseCells" + round, chooseCells(nx, ny, nz, round, looking, workers), workers,
+                    with(Flip3.PARTICLE, "sizeHeads", "sizeNext", "sizeParams", "sizeCandidates", "sizeCounts",
+                            "sizeCellBest", "sizeCellScore")));
+            out.add(pass("sizeChooseBest" + round, chooseBest(round, looking), looking, "sizeChoice",
+                    "sizeCandidates", "sizeCounts", "sizeCellBest", "sizeCellScore"));
             out.add(pass("sizePair" + round, pair(round), particles, with(Flip3.PARTICLE, "sizeChoice", "sizeParams",
                     "sizeCounts")));
         }
@@ -338,7 +363,7 @@ public final class Sizes {
      * One invocation a slot: a stirred particle big enough to halve claims a free slot, written to its choice as the
      * slot plus one. Claimed here and filled by {@link #split}, so no slot is read while it is written. And a calm
      * particle that is not whole is listed in {@code sizeCandidates}, its count the third of {@code sizeCounts}: the
-     * particles {@link #choose} looks for a partner for.
+     * particles {@link #chooseCells} looks for a partner for.
      */
     static Function claim() {
         Bound bs = Bound.of(with(SLOT, "sizeFree", "sizeCounts", "sizeChoice", "sizeParams", "sizeCandidates"));
@@ -683,33 +708,40 @@ public final class Sizes {
     }
 
     /**
-     * One invocation a candidate ({@link #claim}), the rest doing nothing: a calm particle that is not whole chooses one
-     * calm particle it touches to pair with this round, as the class says, written to its choice as that slot plus one;
-     * zero for none. The candidates are listed, not found among all the slots, so the few that look are side by side:
-     * scattered through the water, a few percent of them had nearly every group of invocations wait on its one looking.
-     * A candidate's choice is written every round it runs, zero for none, so none is left from the round before; every
-     * other slot's is what {@link #list} and {@link #claim} left, which no pair returns: a claim is a stirred
-     * particle's, which no candidate chooses, of a slot that was free, which is no candidate. After the first round,
-     * nothing is done if the round before paired nothing: nothing has changed since, so every choice would be what it
-     * was, and none returned.
+     * The first half of a round's choosing, a cell at a time: for each candidate ({@link #claim}) and each of the 27
+     * cells around it, the best calm particle in that cell it touches to pair with, as the class says, written to
+     * {@code sizeCellBest} as that slot plus one, times four, plus its kind (0 none, 1 to make whole, 2 to merge), and
+     * its score to {@code sizeCellScore}. Each invocation takes candidate-and-cell after candidate-and-cell,
+     * {@code workers} apart, so a candidate's 27 cells are walked side by side, not one after another: the walk is a
+     * chain of loads, each waiting on the last, and 27 cells of it were most of what a call cost. At most {@code cap}
+     * candidates a round. After the first round, nothing is done if the round before paired nothing: nothing has changed
+     * since, so every choice would be what it was, and none returned.
      */
-    static Function choose(int nx, int ny, int nz, int round) {
-        Bound bs = Bound.of(with(Flip3.PARTICLE, "sizeHeads", "sizeNext", "sizeChoice", "sizeParams", "sizeCandidates",
-                "sizeCounts"));
+    static Function chooseCells(int nx, int ny, int nz, int round, int cap, int workers) {
+        Bound bs = Bound.of(with(Flip3.PARTICLE, "sizeHeads", "sizeNext", "sizeParams", "sizeCandidates", "sizeCounts",
+                "sizeCellBest", "sizeCellScore"));
         Buffer params = bs.get("sizeParams");
         Buffer xs = bs.get("x");
         Buffer ys = bs.get("y");
         Buffer zs = bs.get("z");
         Buffer ms = bs.get("m");
         Body b = new Body();
-        LocalVar entry = b.let("entry", new Expr.InvocationId());
-        Expr looking = lt(v(entry), load(bs.get("sizeCounts"), i(2)));
-        Expr worth = round == 0 ? looking : and(looking, gt(load(bs.get("sizeCounts"), i(3 + round - 1)), i(0)));
-        b.when(worth, t -> {
+        LocalVar work = b.let("work", new Expr.InvocationId());
+        // Not Body.min: on integers supirvast lowers it to a float FMin, which the validator refuses.
+        LocalVar listed = b.let("listed", load(bs.get("sizeCounts"), i(2)));
+        b.when(gt(v(listed), i(cap)), t -> t.set(listed, i(cap)));
+        LocalVar items = b.let("items", mul(v(listed), i(CELLS)));
+        if (round > 0) {
+            b.when(not(gt(load(bs.get("sizeCounts"), i(3 + round - 1)), i(0))), t -> t.set(items, i(0)));
+        }
+        b.loop(lt(v(work), v(items)), t -> {
+            LocalVar entry = t.let("entry", div(v(work), i(CELLS)));
+            LocalVar around = t.let("around", sub(v(work), mul(v(entry), i(CELLS))));
             LocalVar p = t.let("p", load(bs.get("sizeCandidates"), v(entry)));
             LocalVar best = t.let("best", i(0));
+            LocalVar kind = t.let("kind", i(0));
+            LocalVar score = t.let("score", f(0));
             LocalVar mp = t.let("mp", load(ms, v(p)));
-            // A whole particle fits with nothing, so it does not look: one that would even out with it chooses it.
             Expr whole = not(lt(v(mp), mul(load(params, i(LARGEST)), f(1 - SAME))));
             t.when(and(gt(v(mp), f(0)), not(whole)), u -> {
                 LocalVar calm = u.let("calm", load(params, i(CALM)));
@@ -723,78 +755,108 @@ public final class Sizes {
                     // Touching, or within a node, all the cells looked in are sure to hold: a small piece left over
                     // touches nothing at whole water's spacing, and the next piece may be a node away among whole ones.
                     LocalVar near = w.let("near", f(NEAR));
-                    // The kind of the best so far: 0 none, 1 to even out with, 2 to merge with; and its score.
-                    LocalVar kind = w.let("kind", i(0));
-                    LocalVar score = w.let("score", f(0));
-                    LocalVar cx = w.let("cx", toInt(clamp(v(x), f(0), f(nx - 1))));
-                    LocalVar cy = w.let("cy", toInt(clamp(v(y), f(0), f(ny - 1))));
-                    LocalVar cz = w.let("cz", toInt(clamp(v(z), f(0), f(nz - 1))));
-                    for (int dz = -1; dz <= 1; dz++) {
-                        for (int dy = -1; dy <= 1; dy++) {
-                            for (int dx = -1; dx <= 1; dx++) {
-                                String n = "n" + (dx + 1) + (dy + 1) + (dz + 1);
-                                Expr ix = add(v(cx), i(dx));
-                                Expr iy = add(v(cy), i(dy));
-                                Expr iz = add(v(cz), i(dz));
-                                Expr inside = and(and(and(not(lt(ix, i(0))), lt(ix, i(nx))),
-                                        and(not(lt(iy, i(0))), lt(iy, i(ny)))), and(not(lt(iz, i(0))), lt(iz, i(nz))));
-                                w.when(inside, o -> {
-                                    LocalVar j = o.let(n + "j", load(bs.get("sizeHeads"),
-                                            add(mul(add(mul(iz, i(ny)), iy), i(nx)), ix)));
-                                    o.loop(gt(v(j), i(0)), l -> {
-                                        LocalVar q = l.let(n + "q", sub(v(j), i(1)));
-                                        LocalVar mq = l.let(n + "mq", load(ms, v(q)));
-                                        // A whole one is neither merged with nor made whole: passed over on its mass alone, as nearly
-                                        // every one is, before anything costlier is read.
-                                        Expr partOnly = and(gt(v(mq), f(0)), lt(v(mq), mul(v(largest), f(1 - SAME))));
-                                        l.when(and(not(eq(v(q), v(p))), partOnly), c -> {
-                                            LocalVar ex = c.let(n + "ex", sub(load(xs, v(q)), v(x)));
-                                            LocalVar ey = c.let(n + "ey", sub(load(ys, v(q)), v(y)));
-                                            LocalVar ez = c.let(n + "ez", sub(load(zs, v(q)), v(z)));
-                                            LocalVar d = c.let(n + "d", sqrt(add(add(mul(v(ex), v(ex)),
-                                                    mul(v(ey), v(ey))), mul(v(ez), v(ez)))));
-                                            LocalVar reach = c.let(n + "r", max(add(v(rp), radius(v(mq), v(rho0))), v(near)));
-                                            Expr calmToo = lt(strain(c, n + "s", bs, v(q)), v(calm));
-                                            c.when(and(lt(v(d), v(reach)), calmToo), e -> {
-                                                LocalVar both = e.let(n + "both", add(v(mp), v(mq)));
-                                                Expr fits = not(gt(v(both), mul(v(largest), f(1 + SAME))));
-                                                e.when(fits, g -> {
-                                                    // The lightest pair first, then the nearest.
-                                                    LocalVar s = g.let(n + "ms",
-                                                            add(v(both), mul(mul(v(largest), f(SAME)), v(d))));
-                                                    g.when(or(lt(v(kind), i(2)), lt(v(s), v(score))), k -> {
-                                                        k.set(kind, i(2));
-                                                        k.set(score, v(s));
-                                                        k.set(best, v(j));
-                                                    });
-                                                });
-                                                // Else one to make whole, the lightest pair first.
-                                                e.when(and(not(fits), lt(v(kind), i(2))), g -> {
-                                                    g.when(or(lt(v(kind), i(1)), lt(v(both), v(score))), k -> {
-                                                        k.set(kind, i(1));
-                                                        k.set(score, v(both));
-                                                        k.set(best, v(j));
-                                                    });
-                                                });
-                                            });
+                    // The cell: (dx, dy, dz) from the candidate's, each −1 to 1, x fastest, as the fold reads them.
+                    LocalVar cx = w.let("cx", add(toInt(clamp(v(x), f(0), f(nx - 1))),
+                            sub(mod(v(around), i(3)), i(1))));
+                    LocalVar cy = w.let("cy", add(toInt(clamp(v(y), f(0), f(ny - 1))),
+                            sub(mod(div(v(around), i(3)), i(3)), i(1))));
+                    LocalVar cz = w.let("cz", add(toInt(clamp(v(z), f(0), f(nz - 1))),
+                            sub(div(v(around), i(9)), i(1))));
+                    Expr inside = and(and(and(not(lt(v(cx), i(0))), lt(v(cx), i(nx))),
+                            and(not(lt(v(cy), i(0))), lt(v(cy), i(ny)))), and(not(lt(v(cz), i(0))), lt(v(cz), i(nz))));
+                    w.when(inside, o -> {
+                        LocalVar j = o.let("j", load(bs.get("sizeHeads"),
+                                add(mul(add(mul(v(cz), i(ny)), v(cy)), i(nx)), v(cx))));
+                        o.loop(gt(v(j), i(0)), l -> {
+                            LocalVar q = l.let("q", sub(v(j), i(1)));
+                            LocalVar mq = l.let("mq", load(ms, v(q)));
+                            // A whole one is neither merged with nor made whole: passed over on its mass alone, as
+                            // nearly every one is, before anything costlier is read.
+                            Expr partOnly = and(gt(v(mq), f(0)), lt(v(mq), mul(v(largest), f(1 - SAME))));
+                            l.when(and(not(eq(v(q), v(p))), partOnly), c -> {
+                                LocalVar ex = c.let("ex", sub(load(xs, v(q)), v(x)));
+                                LocalVar ey = c.let("ey", sub(load(ys, v(q)), v(y)));
+                                LocalVar ez = c.let("ez", sub(load(zs, v(q)), v(z)));
+                                LocalVar d = c.let("d", sqrt(add(add(mul(v(ex), v(ex)), mul(v(ey), v(ey))),
+                                        mul(v(ez), v(ez)))));
+                                LocalVar reach = c.let("r", max(add(v(rp), radius(v(mq), v(rho0))), v(near)));
+                                Expr calmToo = lt(strain(c, "sq", bs, v(q)), v(calm));
+                                c.when(and(lt(v(d), v(reach)), calmToo), e -> {
+                                    LocalVar both = e.let("both", add(v(mp), v(mq)));
+                                    Expr fits = not(gt(v(both), mul(v(largest), f(1 + SAME))));
+                                    e.when(fits, g -> {
+                                        // The lightest pair first, then the nearest.
+                                        LocalVar s = g.let("ms", add(v(both), mul(mul(v(largest), f(SAME)), v(d))));
+                                        g.when(or(lt(v(kind), i(2)), lt(v(s), v(score))), k -> {
+                                            k.set(kind, i(2));
+                                            k.set(score, v(s));
+                                            k.set(best, v(j));
                                         });
-                                        l.set(j, load(bs.get("sizeNext"), v(q)));
+                                    });
+                                    // Else one to make whole, the lightest pair first.
+                                    e.when(and(not(fits), lt(v(kind), i(2))), g -> {
+                                        g.when(or(lt(v(kind), i(1)), lt(v(both), v(score))), k -> {
+                                            k.set(kind, i(1));
+                                            k.set(score, v(both));
+                                            k.set(best, v(j));
+                                        });
                                     });
                                 });
-                            }
-                        }
-                    }
+                            });
+                            l.set(j, load(bs.get("sizeNext"), v(q)));
+                        });
+                    });
                 });
             });
-            t.store(bs.get("sizeChoice"), v(p), v(best));
+            t.store(bs.get("sizeCellBest"), v(work), add(mul(v(best), i(4)), v(kind)));
+            t.store(bs.get("sizeCellScore"), v(work), v(score));
+            t.set(work, add(v(work), i(workers)));
         });
-        return function("sizeChoose", b);
+        return function("sizeChooseCells", b);
     }
 
     /**
-     * One invocation a slot: where two particles chose each other ({@link #choose}), the lower slot merges them or makes
+     * The second half: one invocation a candidate, its 27 cells' bests ({@link #chooseCells}) taken in the cells' order
+     * by the same rule each cell's walk took its particles by: a merge over a making whole, then the lower score, the
+     * first where they are equal. So the choice is what one walk of all 27 cells would have made. Written to its choice
+     * as that slot plus one, zero for none. A candidate's choice is written every round it runs, so none is left from
+     * the round before; every other slot's is what {@link #list} and {@link #claim} left, which no pair returns: a
+     * claim is a stirred particle's, which no candidate chooses, of a slot that was free, which is no candidate. Past
+     * {@code cap} candidates, a choice stays zero this call.
+     */
+    static Function chooseBest(int round, int cap) {
+        Bound bs = Bound.of("sizeChoice", "sizeCandidates", "sizeCounts", "sizeCellBest", "sizeCellScore");
+        Body b = new Body();
+        LocalVar entry = b.let("entry", new Expr.InvocationId());
+        Expr looking = and(lt(v(entry), load(bs.get("sizeCounts"), i(2))), lt(v(entry), i(cap)));
+        Expr worth = round == 0 ? looking : and(looking, gt(load(bs.get("sizeCounts"), i(3 + round - 1)), i(0)));
+        b.when(worth, t -> {
+            LocalVar kind = t.let("kind", i(0));
+            LocalVar score = t.let("score", f(0));
+            LocalVar best = t.let("best", i(0));
+            for (int c = 0; c < CELLS; c++) {
+                String n = "c" + c;
+                Expr at = add(mul(v(entry), i(CELLS)), i(c));
+                LocalVar code = t.let(n + "code", load(bs.get("sizeCellBest"), at));
+                LocalVar ck = t.let(n + "k", mod(v(code), i(4)));
+                LocalVar cs = t.let(n + "s", load(bs.get("sizeCellScore"), at));
+                Expr merge = and(eq(v(ck), i(2)), or(lt(v(kind), i(2)), lt(v(cs), v(score))));
+                Expr whole = and(and(eq(v(ck), i(1)), lt(v(kind), i(2))), or(lt(v(kind), i(1)), lt(v(cs), v(score))));
+                t.when(or(merge, whole), k -> {
+                    k.set(kind, v(ck));
+                    k.set(score, v(cs));
+                    k.set(best, div(v(code), i(4)));
+                });
+            }
+            t.store(bs.get("sizeChoice"), load(bs.get("sizeCandidates"), v(entry)), v(best));
+        });
+        return function("sizeChooseBest", b);
+    }
+
+    /**
+     * One invocation a slot: where two particles chose each other ({@link #chooseBest}), the lower slot merges them or makes
      * one whole, writing both, as the class says. No other invocation reads either. Each pair counted, the round's count
-     * in {@code sizeCounts}, which the next round's {@link #choose} reads.
+     * in {@code sizeCounts}, which the next round's {@link #chooseCells} and {@link #chooseBest} read.
      */
     static Function pair(int round) {
         Bound bs = Bound.of(with(Flip3.PARTICLE, "sizeChoice", "sizeParams", "sizeCounts"));

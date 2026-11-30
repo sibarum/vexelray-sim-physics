@@ -100,16 +100,16 @@ cannot be fixed from here at all.
         0.7 of a pixel, fainter by the share of the pixel it covers, a pale bead against the sky with the sun's glint.
         `SprayTest` holds the gathering. The coupled demo makes its water so (twice the slots, `Physics`' `SPLIT` to
         `WIDEST`). Left:
-        - *What it costs the coupled demo*: 22.9 ms a world step against 21.3 with the passes not run (world at 72%
-          against 77%, at 6 s; drawing the drops costs nothing measurable), calling them every 32 steps since 2026-11-30.
-          It is per call: every 16 steps it was 24.0, every 64 it is 22.4, so about 0.74 ms a call, 1.3 calls a world step
-          now. At 32 the splash splits less at its peak (197k particles against 225k at 0.3 s, 1,160 parcels flying
-          against 1,516) and is whole again as soon, by 0.8 s. A call alone costs the GPU about 0.6 ms in the
-          demo against 0.1–0.17 in `SizesBenchTest` (`-Dflip.sweep=true`), most of it the first round's search (0.19 ms
-          against 0.07 with seven times as many looking): a chain of dependent loads, 27 cells' lists walked one after
-          another, which is what suffers most when the window's drawing shares the GPU; likely, not proven. The search
-          made parallel, a subgroup a candidate and a lane a cell, would shorten it. (2026-11-30: a round after one that
-          paired nothing is skipped, as it would choose the same; that took 1.3 ms. Before topping up it was 32 ms.)
+        - *What it costs the coupled demo*: 22.7 ms a world step against 21.3 with the passes not run (world at 73%
+          against 77%, at 6 s; drawing the drops costs nothing measurable), calling them every 32 steps since 2026-11-30
+          (every 16 it was 24.0). At 32 the splash splits less at its peak (197k particles against 225k at 0.3 s, about
+          1,200 parcels flying against 1,516) and is whole again as soon, by 0.8 s. The search for partners is two passes
+          since 2026-11-30, a cell to an invocation and then a fold (`chooseCells`, `chooseBest`), where it was one walk
+          of 27 cells' lists, a chain of dependent loads: in the demo the first round's search went from about 0.19 ms to
+          0.08. What is left is the passes themselves, about 17 a call (four rounds of three), each a few hundredths of a
+          millisecond however little it does; fewer rounds, or a round's passes merged, would be the next saving. At most
+          `Sizes.LOOKING` = 65,536 candidates look in a round; the rest wait a call. (Before 2026-11-30 it was 32 ms:
+          part-sized particles searching at every call, then rounds repeating with nothing changed.)
         - *The demo's splashes throw little*: about a hundred parcels for a tenth of a second at the box's landing, close
           over the water round it, and a toss throws a few dozen that mostly stay under the box. The drops show as fine
           pale specks among the bubbles. A harder drop, or the shoves at 4 or 8 times, throws more.
