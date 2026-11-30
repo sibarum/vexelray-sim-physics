@@ -64,19 +64,25 @@ import static dev.supirvast.vastir.build.Body.v;
  *
  * <h2>Coming back together</h2>
  *
- * <p>Calm particles that touch (their centres closer than their radii summed) pair off, each choosing one: a pair that
- * fits under the largest together, the lightest such and then the nearest; else the one most different in size from it.
- * Where two chose each other, the lower slot does it for both:
+ * <p>Calm particles that are not whole (of the largest size) and touch others (their centres closer than their radii
+ * summed) pair off, each choosing one: a pair that fits under the largest together, the lightest such and then the
+ * nearest; else the lightest pair with one that is not whole either. A whole particle has nothing to do, so does not
+ * look, and is not chosen: the ones that look are listed ({@link #claim}), so still water, calm and whole, costs next to
+ * nothing. Where two chose each other, the lower slot does it for both:
  *
  * <ul>
  *   <li><b>Merge</b>: together under the largest, they become one in the lower slot, at their centre of mass, its
  *       velocity, {@code C} and {@code J} the mass-weighted average of theirs. The other slot is emptied.</li>
- *   <li><b>Even out</b>: else {@code share} of half the difference moves from the heavier to the lighter, carrying the
- *       heavier's velocity, {@code C} and {@code J} with it, and the lighter moves toward the heavier by the share of the
- *       pair's mass it took, so their centre of mass is where it was.</li>
+ *   <li><b>Make one whole</b>: else the lighter gives the heavier what it lacks of the largest, carrying its velocity,
+ *       {@code C} and {@code J} with it, and the heavier moves toward the lighter by the share of its new mass it took, so
+ *       their centre of mass is where it was. The lighter keeps the rest. So every pairing leaves one whole particle, and
+ *       what is left over is smaller, to merge or make another whole in its turn. (Evening the two out instead, as at
+ *       first, left pairs between half and the largest that never fit together, and spread being part-sized through calm
+ *       water, which then all looked for partners at every call: most of what the passes cost after a splash.)</li>
  * </ul>
  *
- * <p>A call runs {@link #ROUNDS} rounds of choosing and pairing, since not every choice is returned.
+ * <p>A call runs {@link #ROUNDS} rounds of choosing and pairing, since not every choice is returned. The {@code share}
+ * of {@link #params} is no longer read.
  *
  * <h2>Parcels</h2>
  *
@@ -128,6 +134,9 @@ public final class Sizes {
     /** Substeps a parcel's flight is taken in, a call. */
     static final int FLIGHT_STEPS = 4;
 
+    /** How far apart, in nodes, two particles that do not touch may still pair: as far as the cells looked in reach. */
+    static final float NEAR = 1;
+
     /** Rounds of choosing and pairing a call. */
     public static final int ROUNDS = 4;
 
@@ -135,7 +144,8 @@ public final class Sizes {
     static final float SAME = 1e-3f;
 
     /** The buffers that are integers; the rest are floats. */
-    private static final Set<String> INTS = Set.of("sizeHeads", "sizeNext", "sizeFree", "sizeCounts", "sizeChoice");
+    private static final Set<String> INTS = Set.of("sizeHeads", "sizeNext", "sizeFree", "sizeCounts", "sizeChoice",
+            "sizeCandidates");
 
     private Sizes() {
     }
@@ -147,7 +157,7 @@ public final class Sizes {
      * @param smallest the smallest a split leaves, in mass
      * @param split    how stirred a particle splits at, {@code |D|} in a second's inverse
      * @param calm     how calm it must be to join another, likewise; below {@code split}
-     * @param share    the share of the difference a pair evens out by in a round, in {@code (0, 1]}
+     * @param share    in {@code (0, 1]}; no longer read, since a pair too big to merge makes one whole (the class says)
      * @param rho0     the rest density, in mass per node, as the step's
      */
     public static int[] params(double largest, double smallest, double split, double calm, double share, double rho0) {
@@ -208,7 +218,8 @@ public final class Sizes {
         into.put("sizeHeads", new BufferSpec("sizeHeads", I32, nodes));
         into.put("sizeNext", new BufferSpec("sizeNext", I32, particles));
         into.put("sizeFree", new BufferSpec("sizeFree", I32, particles));
-        into.put("sizeCounts", new BufferSpec("sizeCounts", I32, 2));
+        into.put("sizeCounts", new BufferSpec("sizeCounts", I32, 3));
+        into.put("sizeCandidates", new BufferSpec("sizeCandidates", I32, particles));
         into.put("sizeChoice", new BufferSpec("sizeChoice", I32, particles));
         into.put("sizeParams", new BufferSpec("sizeParams", F32, PARAM_COUNT));
         for (String field : PARCEL) {
@@ -227,18 +238,22 @@ public final class Sizes {
     static List<Pass> passes(int nx, int ny, int nz, int particles, boolean solid) {
         int nodes = nx * ny * nz;
         List<Pass> out = new ArrayList<>();
-        out.add(pass("sizeClear", clear(nodes), Math.max(nodes, 2), "sizeHeads", "sizeCounts"));
+        out.add(pass("sizeClear", clear(nodes), Math.max(nodes, 3), "sizeHeads", "sizeCounts"));
         out.add(pass("sizeList", list(nx, ny, nz), particles,
                 "x", "y", "z", "m", "pm", "sizeHeads", "sizeNext", "sizeFree", "sizeCounts", "sizeChoice"));
         out.add(pass("sizeClaim", claim(), particles, with(SLOT, "sizeFree", "sizeCounts", "sizeChoice",
-                "sizeParams")));
+                "sizeParams", "sizeCandidates")));
         out.add(pass("sizeSplit", split(nx, ny, nz), particles, with(SLOT, "sizeChoice", "sizeParams")));
         String[] flying = solid ? with(SLOT, "gm", "params", "sizeParams", "solid") : with(SLOT, "gm", "params",
                 "sizeParams");
         out.add(pass("sizeFly", fly(nx, ny, nz, solid), particles, flying));
         for (int round = 0; round < ROUNDS; round++) {
+            if (round > 0) {
+                out.add(pass("sizeReset" + round, reset(), particles, "sizeChoice"));
+            }
             out.add(pass("sizeChoose" + round, choose(nx, ny, nz), particles,
-                    with(Flip3.PARTICLE, "sizeHeads", "sizeNext", "sizeChoice", "sizeParams")));
+                    with(Flip3.PARTICLE, "sizeHeads", "sizeNext", "sizeChoice", "sizeParams", "sizeCandidates",
+                            "sizeCounts")));
             out.add(pass("sizePair" + round, pair(), particles, with(Flip3.PARTICLE, "sizeChoice", "sizeParams")));
         }
         return List.copyOf(out);
@@ -279,13 +294,13 @@ public final class Sizes {
 
     // --- the kernels --------------------------------------------------------------------------------------------
 
-    /** One invocation a node: its list emptied; the first two also zero the free and claimed counts. */
+    /** One invocation a node: its list emptied; the first three also zero the free, claimed and candidate counts. */
     static Function clear(int nodes) {
         Bound bs = Bound.of("sizeHeads", "sizeCounts");
         Body b = new Body();
         LocalVar c = b.let("c", new Expr.InvocationId());
         b.when(lt(v(c), i(nodes)), t -> t.store(bs.get("sizeHeads"), v(c), i(0)));
-        b.when(lt(v(c), i(2)), t -> t.store(bs.get("sizeCounts"), v(c), i(0)));
+        b.when(lt(v(c), i(3)), t -> t.store(bs.get("sizeCounts"), v(c), i(0)));
         return function("sizeClear", b);
     }
 
@@ -317,10 +332,12 @@ public final class Sizes {
 
     /**
      * One invocation a slot: a stirred particle big enough to halve claims a free slot, written to its choice as the
-     * slot plus one. Claimed here and filled by {@link #split}, so no slot is read while it is written.
+     * slot plus one. Claimed here and filled by {@link #split}, so no slot is read while it is written. And a calm
+     * particle that is not whole is listed in {@code sizeCandidates}, its count the third of {@code sizeCounts}: the
+     * particles {@link #choose} looks for a partner for.
      */
     static Function claim() {
-        Bound bs = Bound.of(with(SLOT, "sizeFree", "sizeCounts", "sizeChoice", "sizeParams"));
+        Bound bs = Bound.of(with(SLOT, "sizeFree", "sizeCounts", "sizeChoice", "sizeParams", "sizeCandidates"));
         Buffer params = bs.get("sizeParams");
         Body b = new Body();
         LocalVar p = b.let("p", new Expr.InvocationId());
@@ -329,9 +346,13 @@ public final class Sizes {
             LocalVar pm = t.let("pm", load(bs.get("pm"), v(p)));
             LocalVar twice = t.let("twice", mul(f(2 * (1 - SAME)), load(params, i(SMALLEST))));
             LocalVar wants = t.let("wants", i(0));
-            t.when(and(gt(v(m), f(0)), not(lt(v(m), v(twice)))), u -> {
-                LocalVar stirred = u.let("stirred", strain(u, "s", bs, v(p)));
-                u.when(not(lt(v(stirred), load(params, i(SPLIT)))), w -> w.set(wants, i(1)));
+            LocalVar stirred = t.let("stirred", strain(t, "s", bs, v(p)));
+            t.when(and(gt(v(m), f(0)), not(lt(v(m), v(twice)))),
+                    u -> u.when(not(lt(v(stirred), load(params, i(SPLIT)))), w -> w.set(wants, i(1))));
+            Expr whole = not(lt(v(m), mul(load(params, i(LARGEST)), f(1 - SAME))));
+            t.when(and(and(gt(v(m), f(0)), not(whole)), lt(v(stirred), load(params, i(CALM)))), u -> {
+                LocalVar c = u.fetchAtomic("c", AtomicOp.ADD, bs.get("sizeCounts"), i(2), i(1));
+                u.store(bs.get("sizeCandidates"), v(c), v(p));
             });
             // A parcel spread wider than the widest splits too.
             t.when(and(and(gt(v(pm), f(0)), not(lt(v(pm), v(twice)))),
@@ -658,22 +679,29 @@ public final class Sizes {
     }
 
     /**
-     * One invocation a slot: a calm particle chooses one calm particle it touches to pair with this round, as the class
-     * says, written to its choice as that slot plus one; zero for none, and for every particle that is not calm.
+     * One invocation a candidate ({@link #claim}), the rest doing nothing: a calm particle that is not whole chooses one
+     * calm particle it touches to pair with this round, as the class says, written to its choice as that slot plus one;
+     * zero for none. The candidates are listed, not found among all the slots, so the few that look are side by side:
+     * scattered through the water, a few percent of them had nearly every group of invocations wait on its one looking.
+     * Every other slot's choice is zero from the list or {@link #reset}.
      */
     static Function choose(int nx, int ny, int nz) {
-        Bound bs = Bound.of(with(Flip3.PARTICLE, "sizeHeads", "sizeNext", "sizeChoice", "sizeParams"));
+        Bound bs = Bound.of(with(Flip3.PARTICLE, "sizeHeads", "sizeNext", "sizeChoice", "sizeParams", "sizeCandidates",
+                "sizeCounts"));
         Buffer params = bs.get("sizeParams");
         Buffer xs = bs.get("x");
         Buffer ys = bs.get("y");
         Buffer zs = bs.get("z");
         Buffer ms = bs.get("m");
         Body b = new Body();
-        LocalVar p = b.let("p", new Expr.InvocationId());
-        b.when(lt(v(p), new Expr.InvocationCount()), t -> {
+        LocalVar entry = b.let("entry", new Expr.InvocationId());
+        b.when(lt(v(entry), load(bs.get("sizeCounts"), i(2))), t -> {
+            LocalVar p = t.let("p", load(bs.get("sizeCandidates"), v(entry)));
             LocalVar best = t.let("best", i(0));
             LocalVar mp = t.let("mp", load(ms, v(p)));
-            t.when(gt(v(mp), f(0)), u -> {
+            // A whole particle fits with nothing, so it does not look: one that would even out with it chooses it.
+            Expr whole = not(lt(v(mp), mul(load(params, i(LARGEST)), f(1 - SAME))));
+            t.when(and(gt(v(mp), f(0)), not(whole)), u -> {
                 LocalVar calm = u.let("calm", load(params, i(CALM)));
                 LocalVar largest = u.let("largest", load(params, i(LARGEST)));
                 LocalVar rho0 = u.let("rho0", load(params, i(RHO0)));
@@ -682,6 +710,9 @@ public final class Sizes {
                     LocalVar y = w.let("y", load(ys, v(p)));
                     LocalVar z = w.let("z", load(zs, v(p)));
                     LocalVar rp = w.let("rp", radius(v(mp), v(rho0)));
+                    // Touching, or within a node, all the cells looked in are sure to hold: a small piece left over
+                    // touches nothing at whole water's spacing, and the next piece may be a node away among whole ones.
+                    LocalVar near = w.let("near", f(NEAR));
                     // The kind of the best so far: 0 none, 1 to even out with, 2 to merge with; and its score.
                     LocalVar kind = w.let("kind", i(0));
                     LocalVar score = w.let("score", f(0));
@@ -703,13 +734,16 @@ public final class Sizes {
                                     o.loop(gt(v(j), i(0)), l -> {
                                         LocalVar q = l.let(n + "q", sub(v(j), i(1)));
                                         LocalVar mq = l.let(n + "mq", load(ms, v(q)));
-                                        l.when(and(not(eq(v(q), v(p))), gt(v(mq), f(0))), c -> {
+                                        // A whole one is neither merged with nor made whole: passed over on its mass alone, as nearly
+                                        // every one is, before anything costlier is read.
+                                        Expr partOnly = and(gt(v(mq), f(0)), lt(v(mq), mul(v(largest), f(1 - SAME))));
+                                        l.when(and(not(eq(v(q), v(p))), partOnly), c -> {
                                             LocalVar ex = c.let(n + "ex", sub(load(xs, v(q)), v(x)));
                                             LocalVar ey = c.let(n + "ey", sub(load(ys, v(q)), v(y)));
                                             LocalVar ez = c.let(n + "ez", sub(load(zs, v(q)), v(z)));
                                             LocalVar d = c.let(n + "d", sqrt(add(add(mul(v(ex), v(ex)),
                                                     mul(v(ey), v(ey))), mul(v(ez), v(ez)))));
-                                            LocalVar reach = c.let(n + "r", add(v(rp), radius(v(mq), v(rho0))));
+                                            LocalVar reach = c.let(n + "r", max(add(v(rp), radius(v(mq), v(rho0))), v(near)));
                                             Expr calmToo = lt(strain(c, n + "s", bs, v(q)), v(calm));
                                             c.when(and(lt(v(d), v(reach)), calmToo), e -> {
                                                 LocalVar both = e.let(n + "both", add(v(mp), v(mq)));
@@ -724,12 +758,11 @@ public final class Sizes {
                                                         k.set(best, v(j));
                                                     });
                                                 });
-                                                LocalVar apart = e.let(n + "apart", abs(sub(v(mp), v(mq))));
-                                                Expr differs = gt(v(apart), mul(v(largest), f(SAME)));
-                                                e.when(and(and(not(fits), differs), lt(v(kind), i(2))), g -> {
-                                                    g.when(or(lt(v(kind), i(1)), gt(v(apart), v(score))), k -> {
+                                                // Else one to make whole, the lightest pair first.
+                                                e.when(and(not(fits), lt(v(kind), i(2))), g -> {
+                                                    g.when(or(lt(v(kind), i(1)), lt(v(both), v(score))), k -> {
                                                         k.set(kind, i(1));
-                                                        k.set(score, v(apart));
+                                                        k.set(score, v(both));
                                                         k.set(best, v(j));
                                                     });
                                                 });
@@ -748,9 +781,18 @@ public final class Sizes {
         return function("sizeChoose", b);
     }
 
+    /** One invocation a slot: its choice zeroed, before a round after the first ({@link #list} zeroes it for the first). */
+    static Function reset() {
+        Bound bs = Bound.of("sizeChoice");
+        Body b = new Body();
+        LocalVar p = b.let("p", new Expr.InvocationId());
+        b.when(lt(v(p), new Expr.InvocationCount()), t -> t.store(bs.get("sizeChoice"), v(p), i(0)));
+        return function("sizeReset", b);
+    }
+
     /**
-     * One invocation a slot: where two particles chose each other ({@link #choose}), the lower slot merges them or evens
-     * them out, writing both, as the class says. No other invocation reads either.
+     * One invocation a slot: where two particles chose each other ({@link #choose}), the lower slot merges them or makes
+     * one whole, writing both, as the class says. No other invocation reads either.
      */
     static Function pair() {
         Bound bs = Bound.of(with(Flip3.PARTICLE, "sizeChoice", "sizeParams"));
@@ -779,8 +821,8 @@ public final class Sizes {
                 });
                 u.when(gt(v(both), mul(v(largest), f(1 + SAME))), w -> {
                     // The heavier gives, the lighter takes.
-                    w.when(gt(v(mp), v(mq)), k -> evenOut(k, "pq", bs, params, carried, v(p), v(q), v(mp), v(mq)));
-                    w.when(not(gt(v(mp), v(mq))), k -> evenOut(k, "qp", bs, params, carried, v(q), v(p), v(mq), v(mp)));
+                    w.when(gt(v(mp), v(mq)), k -> topUp(k, "pq", bs, carried, v(q), v(p), v(mq), v(mp), v(largest)));
+                    w.when(not(gt(v(mp), v(mq))), k -> topUp(k, "qp", bs, carried, v(p), v(q), v(mp), v(mq), v(largest)));
                 });
             }));
         });
@@ -788,19 +830,20 @@ public final class Sizes {
     }
 
     /**
-     * {@code share} of half the difference moved from {@code h} to the lighter {@code l}: what it carries arrives as a
-     * mass-weighted average, the position included, so the pair's centre of mass stays where it was.
+     * The heavier {@code h} made whole from the lighter {@code g}, which gives what it lacks: what that carries arrives at
+     * {@code h} as a mass-weighted average, the position included, so the pair's centre of mass stays where it was; {@code g}
+     * keeps the rest, where it was, as it was.
      */
-    private static void evenOut(Body w, String name, Bound bs, Buffer params, String[] carried, Expr h, Expr l, Expr mh,
-                                Expr ml) {
-        LocalVar moved = w.let(name + "moved", mul(mul(f(0.5), load(params, i(SHARE))), sub(mh, ml)));
-        LocalVar took = w.let(name + "took", add(ml, v(moved)));
+    private static void topUp(Body w, String name, Bound bs, String[] carried, Expr g, Expr h, Expr mg, Expr mh,
+                              Expr largest) {
+        LocalVar moved = w.let(name + "moved", Body.min(max(sub(largest, mh), f(0)), mg));
+        LocalVar took = w.let(name + "took", add(mh, v(moved)));
         for (String field : carried) {
             Buffer buf = bs.get(field);
-            w.store(buf, l, div(add(mul(load(buf, l), ml), mul(load(buf, h), v(moved))), v(took)));
+            w.store(buf, h, div(add(mul(load(buf, h), mh), mul(load(buf, g), v(moved))), v(took)));
         }
-        w.store(bs.get("m"), l, v(took));
-        w.store(bs.get("m"), h, sub(mh, v(moved)));
+        w.store(bs.get("m"), h, v(took));
+        w.store(bs.get("m"), g, sub(mg, v(moved)));
     }
 
     // --- pieces ------------------------------------------------------------------------------------------------------

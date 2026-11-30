@@ -208,14 +208,17 @@ class SizesTest {
         }
     }
 
-    /** Calm particles that touch and do not fit together even out, and stay as many as they were. */
+    /**
+     * Calm particles that touch and do not fit together make one of the two whole, and what is left over merges in its
+     * turn: water of particles too big to pair comes back to whole particles, all but a few, and fewer of them.
+     */
     @ParameterizedTest
     @EnumSource(Backend.class)
-    void touchingParticlesTooBigToMergeEvenOut(Backend backend) {
+    void touchingParticlesTooBigToMergeComeBackWhole(Backend backend) {
         Flip3Step step = step();
         try (Rig rig = Rig.on(backend, step)) {
             seed(rig, 8, M, 0, 13);
-            // Every other particle 0.7 of the largest, the rest 0.4 of it more: none fit together, every pair differs.
+            // Every other particle 0.7 of the largest, the rest whole: no two of the 0.7 fit together.
             float[] m = floats(rig.read("m"));
             for (int k = 0; k < SEEDED; k++) {
                 m[k] = k % 2 == 0 ? 0.7f * M : M;
@@ -226,11 +229,20 @@ class SizesTest {
                 rig.run(step.sizes());
             }
             Totals end = totals(rig);
-            kept(start, end, "evened out");
-            assertEquals(SEEDED, end.active, "evening out neither makes nor empties a particle");
-            System.out.printf("%s: from 0.70 and 1.00 of the largest to %.3f to %.3f%n", backend, end.least / M,
+            kept(start, end, "made whole");
+            int parts = 0;
+            for (float mass : floats(rig.read("m"))) {
+                parts += mass > 0 && mass < (1 - 1e-3) * M ? 1 : 0;
+            }
+            // 256 whole and 256 of 0.7 are 435.2 of the largest: 435 whole and a fifth, at best.
+            int fewest = (int) Math.ceil(start.mass / M - 1e-6);
+            System.out.printf("%s: 0.70 and 1.00 of the largest, %d particles, come to %d (%d whole at best), %d not"
+                    + " whole, from %.3f to %.3f%n", backend, start.active, end.active, fewest, parts, end.least / M,
                     end.most / M);
-            assertTrue(end.most - end.least < 0.1 * M, "within a tenth: " + end.least / M + " to " + end.most / M);
+            // Evening out left all 512 part-sized. What stays is a piece more than a node from any other in water that
+            // never moves, as this does not: 29 of 512, and 447 particles.
+            assertTrue(parts <= SEEDED / 16, "all but a few whole: " + parts + " are not");
+            assertTrue(end.active <= fewest + SEEDED / 32, "and fewer: " + end.active + ", at best " + fewest);
         }
     }
 
