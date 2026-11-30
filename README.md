@@ -13,6 +13,7 @@ in SupirVast IR, so one source runs on the GPU and the CPU.
 | [vexelray-sim-rigid](vexelray-sim-rigid) | The rigid-body solver and its experiments: spheres and boxes, XPBD and Gauss–Seidel contact, friction, a grid broad phase. Its demo is **Rigid Sim**. |
 | `vexelray-sim-physics-core` | The coupling kernels, in SupirVast IR, and the passes of both simulations and the coupling ordered into one step. No engine, no window. |
 | `vexelray-sim-physics-gui` | The coupled step on the stack: one runner over both simulations' resident buffers. |
+| `vexelray-sim-physics-demo` | The two coupled on screen: a box in water, the water's surface and the box drawn in one picture. Its native build is **Physics Sim**. |
 
 The fluid and the rigid bodies do not know about each other: neither depends on the other, and the build would refuse
 it. Each folder has its own README, `docs/architecture.md` and `docs/TODO.md`, and each was a repository of its own
@@ -23,11 +24,14 @@ until 2026-11-12, whose history came with it. [docs/](docs) here is the coupling
 
 ## Status
 
-The two simulations are built and measured; their READMEs say how far. **The coupling is a scaffold**: its modules are
-empty. What it needs first, in order, is in [docs/TODO.md](docs/TODO.md): namespaced buffers in SupirVast, the
-boundary contract in sim-core, a fluid that takes boundaries moved from outside and bodies that take forces from
-outside, and then one box floating at the depth Archimedes says. [docs/architecture.md](docs/architecture.md) says why
-it is shaped this way.
+The two simulations are built and measured; their READMEs say how far. **The coupling runs, for one box.** The
+boundary contract is in sim-core (`Solid` and `Load`); the three-dimensional fluid takes a solid moved from outside and
+gives back its load, and the bodies take that load. `Coupling` in vexelray-sim-physics-core runs the exchange over
+`CoupledFluid` and `CoupledBodies`, which -gui meets with `CoupledWater` and `CoupledBoxes`. `FloatingBoxTest`
+(`-Pphysics`) floats a box at half the water's density within a fraction of a cell of where Archimedes puts it, and
+the coupled demo runs it live. What is left, among it namespaced buffers in SupirVast, more than one solid, and a
+two-dimensional fluid that takes one, is in [docs/TODO.md](docs/TODO.md). [docs/architecture.md](docs/architecture.md)
+says why it is shaped this way.
 
 ## Running
 
@@ -41,9 +45,9 @@ mvn install
 Builds everything here and runs the tests that take seconds. Tests that run seconds of simulated time and judge what
 happened run only with `-Pphysics`.
 
-Both demos are on the 0.2 stack (ported 2026-11-17, vexelray-gui's
-[device-feed.md](../vexelray-gui/docs/plans/device-feed.md) step 5): their pictures are made on the GPU and drawn where
-they are. `mvn install` builds them.
+All three demos are on the 0.2 stack (the fluid and rigid ones ported 2026-11-17, vexelray-gui's
+[device-feed.md](../vexelray-gui/docs/plans/device-feed.md) step 5; the coupled one written on it 2026-11-18): their
+pictures are made on the GPU and drawn where they are. `mvn install` builds them.
 
 ```bash
 mvn -pl vexelray-sim-fluid/vexelray-sim-fluid-demo exec:exec
@@ -53,4 +57,9 @@ mvn -pl vexelray-sim-fluid/vexelray-sim-fluid-demo exec:exec
 mvn -pl vexelray-sim-rigid/vexelray-sim-rigid-demo exec:exec
 ```
 
-Open the two demos.
+```bash
+mvn -pl vexelray-sim-physics-demo exec:exec
+```
+
+Open the three demos. Physics Sim is not shipped yet: `-Pnative-release` builds it and its `installer.json` describes
+its install, but vexelray-dist does not publish it.

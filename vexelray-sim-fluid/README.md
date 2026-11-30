@@ -147,11 +147,14 @@ how a release goes out. The install page, with the one-liner, is
 ### Screenshots while developing
 
 With `-Dautomation=0` the demo opens an automation socket on a free port, and `ottermate` (in
-`vexelray-gui/vexelray-gui-automation-cli`) can launch it, drive it and photograph the live window:
+`vexelray-gui/vexelray-gui-automation-cli`, `ottermate.cmd` on Windows; its guide is vexelray-gui's
+`docs/guides/ottermate.md`) can launch it, drive it and photograph the live window. From this folder:
 
 ```bash
-java -jar ../vexelray-gui/vexelray-gui-automation-cli/target/vexelray-gui-automation-cli-0.1.0-SNAPSHOT.jar --launch mvn -pl vexelray-sim-fluid-demo exec:exec -Dautomation=0
+../../vexelray-gui/vexelray-gui-automation-cli/ottermate --launch mvn -pl vexelray-sim-fluid-demo exec:exec -Dautomation=0
 ```
+
+On Windows the launched command is `mvn.cmd`.
 
 with commands such as `await readout.time 3.`, `key DIGIT_5`, `await readout.view |u|/c`, and
 `shot screenshots/froude.png`. The readout lines are landmarks, and the view line shows its formula only once a

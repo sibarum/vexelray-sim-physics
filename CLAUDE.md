@@ -35,7 +35,7 @@ modifiable:
 - `mvn install` runs the tests that take seconds. `-Pphysics` adds the ones that run seconds of simulated time: about
   eight minutes for the fluid's. `-Dflip.sweep=true` runs the fluid's sweeps and benchmarks, `-Drigid.sweep=true` the
   rigid solvers'. The 2D `ParticleSimulation` has `ParticleSimulationTest` (on an application's device
-  against one of its own); the 3D one has `PreparedSimulationTest` and `SharedGridMarchTest`. The coupling's first
+  against one of its own); the 3D one has `PreparedSimulationTest`. The coupling's first
   test is `FloatingBoxTest` in vexelray-sim-physics-gui (`-Pphysics`, about 25 s on the GPU).
 - **Other sessions may be working in the siblings at the same time**, and reinstalling their jars mid-build. A burst of
   `NoClassDefFoundError: Could not initialize class ...Accelerator` across GPU tests that did not change is that, not a
@@ -60,9 +60,10 @@ The processor turns these into compile errors, with good messages; knowing them 
   host's, so each physics lane keeps its own clock on the framework's `Timer`.
 - **A component sending its own message back to back is one chain**, which the bus stops as a loop at 64 hops; a
   step due at once is a 1 ns `Timer.after`, and a `Timer` refuses a zero wait.
-- **Placement is declared, never written.** `Placements` is public only because generated code needs it; calling it
-  from a hand-written wiring is what rulings 1 and 2 in vexelray-framework's `components.md` closed. A component means
-  generated wiring.
+- **Placement is declared, never written.** A component's lane is its `@Component(lane)`, and the generated wiring
+  makes its inbox and runs it in that lane's tick; there is nothing to place by hand (`Placement` and `Placements`
+  left vexelray-framework in its phase 4, and rulings 1 and 2 in its `components.md` closed the hand-written door). A
+  component means generated wiring.
 - **The generated `AppInfo` accepts only `@Setting` keys as flags.** The demo's settings are made from the scenarios
   at run time, so `Controls.asProperties` turns their flags into properties before the framework parses the command
   line. A new setting is added to `Controls.keys()`; one that is removed goes in `Controls.RETIRED`, so `forget` still
