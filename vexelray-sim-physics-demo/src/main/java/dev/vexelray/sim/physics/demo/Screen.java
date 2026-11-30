@@ -72,14 +72,18 @@ final class Screen implements AutoCloseable {
     /**
      * The shoves, each a hold, by a button and a key alike: a kick when it begins, so a tap still shoves, then a steady
      * push for as long as it is held. The kick in metres a second (radians a second for a spin), the push in metres a
-     * second squared (radians a second squared). The water holds a box pulled out of it hard (the root TODO), so they
-     * are sized to show past it.
+     * second squared (radians a second squared). Sized 2026-11-29, once the water let go of the box (the band in
+     * {@code Flip3.solidNode}), on the slab floating, held 0.4 s: the toss lifts it clear, to about 66 cm, its push just
+     * over gravity, so a box held up in the air climbs slowly rather than flying off; a push carries it about 20 cm
+     * without striking the wall; the dunk takes it most of the way to the floor. A tapped toss bobs it 3.5 cm, a tapped
+     * dunk only a centimetre, as the water takes a flat face's blow. The flip still clears the water far enough to land
+     * turned over, and a twirl turns a plank about 100° over a second and a half.
      */
     enum Shove {
         DUNK("Dunk", Icon.ARROW_DOWN, "Push the box under", Key.DOWN, new Kick(0, -1.0, 0, 0, 0, 0), new Push(0, -20, 0, 0, 0, 0)),
-        TOSS("Toss", Icon.ARROW_UP, "Lift the box up", Key.UP, new Kick(0, 1.0, 0, 0, 0, 0), new Push(0, 14, 0, 0, 0, 0)),
-        LEFT("Push", Icon.ARROW_LEFT, "Push the box left", Key.LEFT, new Kick(-0.6, 0, 0, 0, 0, 0), new Push(-8, 0, 0, 0, 0, 0)),
-        RIGHT("Push", Icon.ARROW_RIGHT, "Push the box right", Key.RIGHT, new Kick(0.6, 0, 0, 0, 0, 0), new Push(8, 0, 0, 0, 0, 0)),
+        TOSS("Toss", Icon.ARROW_UP, "Lift the box up", Key.UP, new Kick(0, 0.8, 0, 0, 0, 0), new Push(0, 10, 0, 0, 0, 0)),
+        LEFT("Push", Icon.ARROW_LEFT, "Push the box left", Key.LEFT, new Kick(-0.4, 0, 0, 0, 0, 0), new Push(-4, 0, 0, 0, 0, 0)),
+        RIGHT("Push", Icon.ARROW_RIGHT, "Push the box right", Key.RIGHT, new Kick(0.4, 0, 0, 0, 0, 0), new Push(4, 0, 0, 0, 0, 0)),
         TWIRL("Twirl", Icon.ROTATE_CW, "Spin the box about its up", Key.T, new Kick(0, 0, 0, 0, 5, 0), new Push(0, 0, 0, 0, 40, 0)),
         FLIP("Flip", Icon.ROTATE, "Lift the box, turning it over", Key.F, new Kick(0, 1.0, 0, 8, 0, 0),
                 new Push(0, 14, 0, 40, 0, 0));

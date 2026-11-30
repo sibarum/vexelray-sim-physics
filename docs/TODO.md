@@ -60,7 +60,10 @@
         and drag; how much is the solid's nodes taking the water with them, as a no-slip wall, would want a test
         against a known added mass. The shoves are sized to show past it (`Screen.Shove`: a kick as a hold begins, then a steady push while held).
         Since the band (2026-11-29) the water outside slides along the box, and nothing rides inside it: a toss held
-        0.4 s lifts the slab to 85 cm, where it reached 52. The shoves may now be too strong; not re-measured.
+        0.4 s lifted the slab to 89 cm, tilting it 35°, and a push held as long ran it into the wall, tipped 42°. The
+        toss (kick 0.8 m/s, push 10) and the pushes (0.4 m/s, 4) were made gentler for it (`Screen.Shove` says what
+        each does now); the dunk, the twirl and the flip were left. Nothing yet measures the added mass the TODO asks
+        about.
       - **The water looks thick** (2026-11-20). Two causes found, each now a choice in the demo:
         - *It held together as if its surface tension were strong*: `J·p = B·(1 − J)` pulls a stretched particle back as
           hard as a squeezed one pushes. `Flip3.params`' `cohesion` keeps a share of that pull; the demo keeps 10%. A
