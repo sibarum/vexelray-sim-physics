@@ -61,5 +61,13 @@ mvn -pl vexelray-sim-rigid/vexelray-sim-rigid-demo exec:exec
 mvn -pl vexelray-sim-physics-demo exec:exec
 ```
 
-Open the three demos. Physics Sim is not shipped yet: `-Pnative-release` builds it and its `installer.json` describes
-its install, but vexelray-dist does not publish it.
+Open the three demos. Physics Sim is the one the VexelRay suite ships (optional, Windows only): `-Pnative-release`
+builds `physics-sim.exe`, its `installer.json` describes its install, and vexelray-dist's suite lists it in place of
+the fluid's and the rigid bodies' demos, which are no longer offered.
+
+Its icon is a box riding the water, in the fluid demo's blue and the rigid demo's orange: `physics-sim.svg` in
+`vexelray-sim-physics-demo/src/main/rc`, with its light, second-window (`-window`) and hidden-window (`-background`,
+redrawn at 16 and 24 px) variants beside it. The build makes every `.ico` from them (the icon plugin's pair goal), so
+none is committed: the window wears `/physics-sim.ico` (`@VexelApp(icon = PhysicsDemo.ICON)`), `physics-sim.rc` links
+the same file into the executable with a version resource naming it Physics Sim, and About condenses its art pair. It
+was drawn here rather than on the suite's icon canvas, so `vexelray-icons` has no copy yet.

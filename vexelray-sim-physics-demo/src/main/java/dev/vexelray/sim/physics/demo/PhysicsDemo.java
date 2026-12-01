@@ -18,11 +18,18 @@ import dev.vexelray.framework.shell.VexelApplication;
  * Needs {@code --enable-native-access=ALL-UNNAMED}; {@code mvn exec:exec} passes it.
  */
 @VexelApp(name = PhysicsDemo.APP, title = PhysicsDemo.TITLE, width = PhysicsDemo.W, height = PhysicsDemo.H,
-        starters = AutomationStarter.class)
+        icon = PhysicsDemo.ICON, starters = AutomationStarter.class)
 public final class PhysicsDemo {
 
-    /** The application's own name: its settings directory. */
+    /** The application's own name: its settings directory, and its installer id (installer.json). */
     static final String APP = "physics-sim";
+
+    /**
+     * The mark, from the class path's root: made from {@code src/main/rc/physics-sim.svg} at build time, the same file
+     * {@code physics-sim.rc} links into the executable. Its window and background variants sit beside it, found by
+     * name.
+     */
+    static final String ICON = "/physics-sim.ico";
 
     static final String TITLE = "Physics experiments";
 

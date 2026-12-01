@@ -115,9 +115,23 @@
                         </buildArgs>
                     </configuration>
                 </plugin>
-                <!-- The executable's icon: a resource linked into the program, so it has to exist as a compiled .res
-                     before link time. rc.exe is the Windows SDK's resource compiler and must be on PATH, as it is in a
-                     Visual Studio developer prompt (which the native build already needs for link.exe). -->
+                <!-- The version's numbers, as ${parsedVersion.majorVersion} and so on, for the version resource
+                     physics-sim.rc carries: the native profiles run it before compile-icon-resource. -->
+                <plugin>
+                    <groupId>org.codehaus.mojo</groupId>
+                    <artifactId>build-helper-maven-plugin</artifactId>
+                    <version>3.6.0</version>
+                    <executions>
+                        <execution>
+                            <id>parse-version</id>
+                            <goals><goal>parse-version</goal></goals>
+                        </execution>
+                    </executions>
+                </plugin>
+                <!-- The executable's icon and version: a resource linked into the program, so it has to exist as a
+                     compiled .res before link time. rc.exe is the Windows SDK's resource compiler and must be on PATH,
+                     as it is in a Visual Studio developer prompt (which the native build already needs for link.exe).
+                     The icon is the one the pair goal made in target/generated-rc, found by /i. -->
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-antrun-plugin</artifactId>
@@ -131,6 +145,13 @@
                                 <target>
                                     <exec executable="rc.exe" searchpath="true" failonerror="true">
                                         <arg value="/nologo"/>
+                                        <arg value="/dVI_VERSION=${project.version}"/>
+                                        <arg value="/dVI_MAJOR=${parsedVersion.majorVersion}"/>
+                                        <arg value="/dVI_MINOR=${parsedVersion.minorVersion}"/>
+                                        <arg value="/dVI_PATCH=${parsedVersion.incrementalVersion}"/>
+                                        <arg value="/dVI_IMAGE=${native.imageName}.exe"/>
+                                        <arg value="/i"/>
+                                        <arg file="${project.build.directory}/generated-rc"/>
                                         <arg value="/fo"/>
                                         <arg file="${project.build.directory}/physics-sim.res"/>
                                         <arg file="${project.basedir}/src/main/rc/physics-sim.rc"/>
@@ -239,6 +260,52 @@
                     </execution>
                 </executions>
             </plugin>
+            <!-- The marks, each made from its drawing in src/main/rc at build time, so no .ico is committed:
+                 physics-sim.svg as the mark itself (/physics-sim.sdgb, which About draws), its art pair
+                 (/physics-sim.pair, which About condenses as it opens) and its icon (/physics-sim.ico, which the
+                 window wears and physics-sim.rc links into the executable, found in target/generated-rc); a second
+                 window's icon; and the hidden window's, redrawn at 16 and 24 px. The shell finds the last two by name
+                 beside the first. -->
+            <plugin>
+                <groupId>dev.vexelray.gui</groupId>
+                <artifactId>vexelray-gui-icons-maven-plugin</artifactId>
+                <version>${vexelray.gui.version}</version>
+                <executions>
+                    <execution>
+                        <id>about-art</id>
+                        <goals>
+                            <goal>pair</goal>
+                        </goals>
+                        <configuration>
+                            <pairs>
+                                <pair>
+                                    <art>src/main/rc/physics-sim.svg</art>
+                                    <name>physics-sim</name>
+                                    <icon>physics-sim.ico</icon>
+                                </pair>
+                                <pair>
+                                    <art>src/main/rc/physics-sim-window.svg</art>
+                                    <name>physics-sim-window</name>
+                                    <pair>false</pair>
+                                    <drawing>false</drawing>
+                                    <icon>physics-sim-window.ico</icon>
+                                </pair>
+                                <pair>
+                                    <art>src/main/rc/physics-sim-background.svg</art>
+                                    <name>physics-sim-background</name>
+                                    <pair>false</pair>
+                                    <drawing>false</drawing>
+                                    <icon>physics-sim-background.ico</icon>
+                                    <smalls>
+                                        <small>16=src/main/rc/physics-sim-background-16.svg</small>
+                                        <small>24=src/main/rc/physics-sim-background-24.svg</small>
+                                    </smalls>
+                                </pair>
+                            </pairs>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
         </plugins>
     </build>
 
@@ -258,6 +325,10 @@
             <id>native</id>
             <build>
                 <plugins>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>build-helper-maven-plugin</artifactId>
+                    </plugin>
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-dependency-plugin</artifactId>
@@ -281,6 +352,10 @@
             </properties>
             <build>
                 <plugins>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>build-helper-maven-plugin</artifactId>
+                    </plugin>
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-dependency-plugin</artifactId>
