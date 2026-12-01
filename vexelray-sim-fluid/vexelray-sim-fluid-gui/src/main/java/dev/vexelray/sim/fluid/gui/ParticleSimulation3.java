@@ -2,12 +2,15 @@ package dev.vexelray.sim.fluid.gui;
 
 import dev.supirvast.vastir.pass.Pass;
 import dev.supirvast.vastir.tools.Accelerator;
+import dev.supirvast.vastir.tools.DispatchSequence;
 import dev.supirvast.vastir.tools.GpuContext;
 import dev.supirvast.vastir.tools.PassRunner;
+import dev.supirvast.vastir.tools.ResidentBuffer;
 import dev.vexelray.gui.core.Feed;
 import dev.vexelray.sim.core.coupling.Load;
 import dev.vexelray.sim.core.coupling.Solid;
 import dev.vexelray.sim.core.gui.FeedKeeper;
+import dev.vexelray.sim.core.gui.Recording;
 import dev.vexelray.sim.fluid.particle.Flip3;
 import dev.vexelray.sim.fluid.particle.Flip3Step;
 import dev.vexelray.sim.fluid.particle.Plastic3;
@@ -604,6 +607,51 @@ public final class ParticleSimulation3 implements AutoCloseable {
         requireSolid();
         runner.run(step.solidLoad()).await();
         stepsInFlight = false;
+        int[] words = runner.peek("load");
+        float[] sums = new float[words.length];
+        for (int k = 0; k < words.length; k++) {
+            sums[k] = Float.intBitsToFloat(words[k]);
+        }
+        return Flip3.solidLoad(sums, cell, density, rho0, seconds);
+    }
+
+    /**
+     * {@link #load}'s sum, submitted and not waited for: the impulses the nodes gave the solid since the last sum, added
+     * into the six words of {@code load} on the device, and set to zero there. For a coupling that hands them on to the
+     * body by a kernel of its own, after this on the same queue, rather than through the host ({@link #summedLoad} reads
+     * them once that has been waited for).
+     */
+    public void sumLoad() {
+        requireSolid();
+        runner.run(step.solidLoad());
+        stepsInFlight = true;
+    }
+
+    /**
+     * {@link #sumLoad}'s passes appended to {@code sequence}, another's, on {@code accelerator} of the same context: so a
+     * coupling records the sum, its own kernels and a body's step as one submission ({@link Recording}).
+     */
+    public void recordSumLoad(Accelerator accelerator, DispatchSequence.Builder sequence) {
+        requireSolid();
+        Recording.append(accelerator, sequence, step.solidLoad(), runner::resident, Scatter.WORKGROUP,
+                Scatter.SUBGROUP);
+    }
+
+    /** The resident buffer behind one of the step's buffers, such as {@code solid} or {@code load}. */
+    public ResidentBuffer resident(String name) {
+        if (!runner.program().buffers().containsKey(name)) {
+            throw new IllegalArgumentException("no buffer named '" + name + "'; it has "
+                    + runner.program().buffers().keySet());
+        }
+        return runner.resident(name);
+    }
+
+    /**
+     * What the last {@link #sumLoad} summed, as {@link #load} gives it, read where it is: right once that sum has been
+     * waited for ({@link #finish}).
+     */
+    public Load summedLoad(double cell, double density, double rho0, double seconds) {
+        requireSolid();
         int[] words = runner.peek("load");
         float[] sums = new float[words.length];
         for (int k = 0; k < words.length; k++) {

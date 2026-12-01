@@ -1,7 +1,5 @@
 # TODO
 
-- [ ] **Namespaced buffers** in SupirVast's pass types (`dev.supirvast.vastir.pass`) and `PassRunner`, so two
-      simulations' passes can be recorded into one sequence without their names colliding.
 - [ ] **What the boundary contract and the floating box (2026-11-18) left.** Built: sim-core's `Solid` and `Load`;
       `Flip3.gridWithSolid` and `ParticleSimulation3.solid`/`load` on the fluid's side; `Boxes.EXTERNAL` and
       `BoxSimulation.load`/`solid` on the bodies'; `FloatingBoxTest` (`-Pphysics`, 25 s on the GPU), where a box at
@@ -16,24 +14,30 @@
         it is given, as the fluid holds one solid. Its exchange is explicit: every millisecond held for a box half the
         water's density, and a lighter body may need it more often, or an implicit one.
       - **Only the three-dimensional fluid takes a solid**; the two-dimensional `Flip` has none.
-- [ ] **What the coupled demo (vexelray-sim-physics-demo, 2026-11-18) left.** It runs a `Coupling` on a physics lane,
+- [ ] **What the coupled demo (vexelray-sim-physics-demo, 2026-11-18) left.** It runs a `ChainedCoupling` on a physics lane,
       water at 40³ and one box, and draws both in one `TechniqueView` with a depth buffer: `RigidTechnique` writes its
       depth in the march's convention (`RigidTechnique.depth`, `Picture.finish`), and `SurfaceTechnique` marches
       through the box picture's lens. The load is summed on the device (`Flip3.loadParts`, `loadSum`) and the box's
       state and load go through mapped buffers (`Boxes.report`, `Boxes.EXTERNAL`), which took a world step from
       160 ms to 37 ms. Left:
-      - **The world runs at about 80% of real time**, steadily (2026-11-20; it was 45 to 57%, and slowing as it ran). A
-        world step is 9 exchanges of 2 ms, 2.33 ms each in the demo: five of the water's steps (about 142,000
-        particles) and the device's sum of its load, 2.0 ms waited for; the box's step, 0.2 ms waited for. The water's
-        step is 0.315 ms in a batch of thousands, but 0.37 ms waited for five at a time, the device idle between, and
-        0.40 ms once the laptop GPU has clocked down under a minute of it: the same headless as in the demo, so neither
-        the picture nor the compute queue the demo is lent costs anything measurable. Recording an exchange as one
-        submission (namespaced buffers, above), the body's state and load passed on the device, would take the idle
-        out. **Four particles a cell since 2026-11-30**, where it was eight (`Physics.PPC`, seeded every other octant):
-        at 40 nodes a world step is 11.5 to 13 ms, the world at 91 to 100% of real time, against 22.7 ms and 73%; the
-        splash throws as much, and the box floats as near Archimedes. Fewer nodes instead (32, 74k particles at eight)
-        lost the splash, which is the grid's to resolve. The menu's 48 nodes at four a cell (135k) is now about what
-        40 at eight cost.
+      - **The world runs at real time, with about 40% of a world step to spare** (2026-12-01). A world step is 9
+        exchanges of 2 ms. Since 2026-11-30 the water is four particles a cell, where it was eight (`Physics.PPC`, seeded
+        every other octant): at 40 nodes a world step went from 22.7 ms and 73% of real time to 11.5 to 13 ms and 91 to
+        100%; the splash throws as much, and the box floats as near Archimedes. Fewer nodes instead (32, 74k particles
+        at eight) lost the splash, which is the grid's to resolve. The menu's 48 nodes at four a cell (135k) is about
+        what 40 at eight cost. Since 2026-12-01 the exchange stays on the device (`ChainedCoupling`): the water's sum of
+        its load, a kernel handing it (and the held push) to the box's `EXTERNAL`, the box's step, and a kernel handing
+        the box back to the water's `solid` are one submission, recorded once from both simulations' passes on a third
+        accelerator of the same context (sim-core's `Recording`), and the host waits only once a world step, to keep the
+        picture. A world step in the demo went from 11.0 to 11.9 ms to 9.3 to 10.2 ms, the world at 99 to 100% either
+        way. `ExchangeCostTest` (`-Dexchange.cost=true`) times an exchange three ways on the same water: 1.09 ms through
+        the host, 0.96 on the device, 0.83 for the water's five steps alone. What is left of the gap is the exchange's
+        own dispatches, about fifteen short ones with a barrier each (the box's step is most of them), and the water's
+        five steps being five submissions; recording those into the exchange too would need their sort and sizes, due
+        every so many steps, in step with the exchange's five. `ChainedCouplingTest` holds the chain to `Coupling`
+        through the host: the same drop, splash and held push agree to a tenth of a millimetre. The box on the CPU
+        (`BoxSimulation.onCpu`, Truffle) was tried first as a cheaper half and is slower, 0.22 to 0.42 ms a step against
+        0.15 on the GPU.
       - **The box sinks lower the longer it runs**: untouched, the default slab is 17.7 mm under Archimedes' height at
         12 s and 39 mm at 95 s, its lift equal to its weight all the while, so the water's surface is what falls (the
         water compressing, or losing particles). Less since the band (2026-11-29): +0.1 mm at 3 s and 13.4 mm under at

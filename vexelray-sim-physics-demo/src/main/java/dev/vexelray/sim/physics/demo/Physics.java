@@ -7,7 +7,6 @@ import dev.vexelray.framework.core.Timer;
 import dev.vexelray.gui.core.Feed;
 import dev.vexelray.gui.core.Feeds;
 import dev.vexelray.gui.core.app.ComputeQueue;
-import dev.vexelray.sim.core.coupling.Load;
 import dev.vexelray.sim.core.coupling.Solid;
 import dev.vexelray.sim.core.gui.AppCompute;
 import dev.vexelray.sim.core.gui.FeedKeeper;
@@ -17,8 +16,6 @@ import dev.vexelray.sim.fluid.gui.ParticleSimulation3;
 import dev.vexelray.sim.fluid.gui.Spray;
 import dev.vexelray.sim.fluid.particle.Flip3;
 import dev.vexelray.sim.fluid.particle.Sizes;
-import dev.vexelray.sim.physics.CoupledBodies;
-import dev.vexelray.sim.physics.Coupling;
 import dev.vexelray.sim.physics.demo.Messages.Clock;
 import dev.vexelray.sim.physics.demo.Messages.Hull;
 import dev.vexelray.sim.physics.demo.Messages.Air;
@@ -30,7 +27,7 @@ import dev.vexelray.sim.physics.demo.Messages.Report;
 import dev.vexelray.sim.physics.demo.Messages.Showing;
 import dev.vexelray.sim.physics.demo.Messages.Shown;
 import dev.vexelray.sim.physics.demo.Messages.Start;
-import dev.vexelray.sim.physics.gui.CoupledBoxes;
+import dev.vexelray.sim.physics.gui.ChainedCoupling;
 import dev.vexelray.sim.physics.gui.CoupledWater;
 import dev.vexelray.sim.rigid.box.BoxStep;
 import dev.vexelray.sim.rigid.box.Boxes;
@@ -46,9 +43,10 @@ import java.util.TreeMap;
 /**
  * The physics, on a lane of its own: water (vexelray-sim-fluid's three-dimensional MLS-MPM) and a box
  * (vexelray-sim-rigid's), both on the compute queue the application lent, coupled through the boundary contract by a
- * {@link Coupling} every two milliseconds, as {@code FloatingBoxTest} couples them. Each world step, a sixtieth of a second,
- * is the exchanges that fill it; then the water's grid and the box's step are kept in two device-written feeds, which
- * {@link Screen} draws in one picture.
+ * {@link ChainedCoupling} every two milliseconds, the exchange kept on the device: the same exchange {@code
+ * FloatingBoxTest} runs through the host, with no wait between the two. Each world step, a sixtieth of a second, is the
+ * exchanges that fill it, submitted; then, waited for once, the water's grid and the box's step are kept in two
+ * device-written feeds, which {@link Screen} draws in one picture.
  *
  * <h2>The world's time</h2>
  *
@@ -140,7 +138,7 @@ public final class Physics implements AutoCloseable {
     private BoxSimulation box;
     private CoupledWater fluid;
     private Caustics caustics;
-    private Coupling coupling;
+    private ChainedCoupling coupling;
     private FeedKeeper waterKeeper;
     private FeedKeeper boxKeeper;
     private Feed waterFeed;
@@ -215,8 +213,8 @@ public final class Physics implements AutoCloseable {
                 new float[] {(float) (WIDTH / 2 + ASIDE_Z)}, new float[1], new float[1], new float[1], new float[3][1],
                 new float[][] {{0}, {0}, {(float) Math.sin(a / 2)}, {(float) Math.cos(a / 2)}}, half(hull),
                 new float[] {Boxes.BOX_SHAPE}, new float[] {(float) (1 / bodyMass())}, boxParams(coupling.interval()));
-        // A new coupling, so its time starts again; the same simulations.
-        coupling = new Coupling(fluid, new Held(new CoupledBoxes(box, Physics::boxParams)), 0, EXCHANGE);
+        // The coupling's time starts again, the water told where the box is; the same simulations.
+        coupling.reset();
         steps = 0;
         stepMs = 0;
         keep(0);
@@ -241,8 +239,9 @@ public final class Physics implements AutoCloseable {
     }
 
     /**
-     * The shoves held now: from the next exchange, a force and a torque on the box beside the water's, until they are
-     * let go ({@link Held}). Nothing while the world is held, as no time passes.
+     * The shoves held now: from the next world step, a force and a torque on the box beside the water's, until they are
+     * let go ({@link ChainedCoupling#push}): a steady force, so a held shove acts as one would, between the water's
+     * pushes, and the box is never started again for it. Nothing while the world is held, as no time passes.
      */
     @Subscribe
     public void push(Push p) {
@@ -255,79 +254,16 @@ public final class Physics implements AutoCloseable {
         air = a.on();
     }
 
-    /**
-     * The boxes as the coupling sees them, with the held shoves added to the water's load at every exchange: a steady
-     * force, so a held shove acts as one would, between the water's pushes, and the box is never started again for it.
-     * The push is an acceleration, so the force is the box's mass times it, and the torque its inertia, turned into the
-     * world's frame, times the angular one: a heavy box and a light one move alike.
-     */
-    private final class Held implements CoupledBodies {
-
-        private final CoupledBodies boxes;
-
-        Held(CoupledBodies boxes) {
-            this.boxes = boxes;
-        }
-
-        @Override
-        public Solid solid(int body) {
-            return boxes.solid(body);
-        }
-
-        @Override
-        public void load(int body, Load water) {
-            Push p = push;
-            if (p.none()) {
-                boxes.load(body, water);
-                return;
-            }
-            double m = bodyMass();
-            double[] t = torque(boxes.solid(body), m, p.aox(), p.aoy(), p.aoz());
-            boxes.load(body, new Load(water.fx() + m * p.au(), water.fy() + m * p.av(), water.fz() + m * p.aw(),
-                    water.tx() + t[0], water.ty() + t[1], water.tz() + t[2]));
-        }
-
-        @Override
-        public void advance(double seconds) {
-            boxes.advance(seconds);
-        }
-
-        /** {@code I α} for a solid box of mass {@code m}: its inertia, {@code R diag(I) Rᵀ}, times {@code α}. */
-        private double[] torque(Solid s, double m, double ax, double ay, double az) {
-            double hx = hull.hx;
-            double hy = hull.hy;
-            double hz = hull.hz;
-            double[] i = {m / 3 * (hy * hy + hz * hz), m / 3 * (hx * hx + hz * hz), m / 3 * (hx * hx + hy * hy)};
-            double x = s.qx();
-            double y = s.qy();
-            double z = s.qz();
-            double w = s.qw();
-            double[][] r = {
-                    {1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)},
-                    {2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)},
-                    {2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)}};
-            double[] a = {ax, ay, az};
-            double[] body = new double[3];                      // Rᵀ α, scaled by the inertia about each axis
-            for (int k = 0; k < 3; k++) {
-                body[k] = i[k] * (r[0][k] * a[0] + r[1][k] * a[1] + r[2][k] * a[2]);
-            }
-            double[] out = new double[3];                       // and back into the world's frame
-            for (int k = 0; k < 3; k++) {
-                out[k] = r[k][0] * body[0] + r[k][1] * body[1] + r[k][2] * body[2];
-            }
-            return out;
-        }
-    }
-
     /** The box started again where it is, as it is turned and moving, with this added to its velocity and spin. */
     private void shove(double du, double dv, double dw, double dox, double doy, double doz) {
-        Solid s = box.solid(0);
+        Solid s = coupling.solid();
         box.start(new float[] {(float) s.x()}, new float[] {(float) s.y()}, new float[] {(float) s.z()},
                 new float[] {(float) (s.u() + du)}, new float[] {(float) (s.v() + dv)},
                 new float[] {(float) (s.w() + dw)},
                 new float[][] {{(float) (s.ox() + dox)}, {(float) (s.oy() + doy)}, {(float) (s.oz() + doz)}},
                 new float[][] {{(float) s.qx()}, {(float) s.qy()}, {(float) s.qz()}, {(float) s.qw()}}, half(hull),
                 new float[] {Boxes.BOX_SHAPE}, new float[] {(float) (1 / bodyMass())}, boxParams(coupling.interval()));
+        coupling.restart();
     }
 
     /** How far the floor's light is bent apart by colour, at once, and in every step kept after. */
@@ -364,6 +300,8 @@ public final class Physics implements AutoCloseable {
         }
         if (owed >= 1) {
             long start = System.nanoTime();
+            Push p = push;
+            coupling.push(p.au(), p.av(), p.aw(), p.aox(), p.aoy(), p.aoz());
             coupling.run(STEP_SECONDS);
             keep(STEP_SECONDS);
             steps++;
@@ -392,6 +330,7 @@ public final class Physics implements AutoCloseable {
      */
     private void make(int nodes) {
         if (waterKeeper != null) {
+            coupling.close();
             waterKeeper.close();
             caustics.close();
             water.close();
@@ -409,20 +348,19 @@ public final class Physics implements AutoCloseable {
         fluid = new CoupledWater(water, dt, cell, WATER, 1);
         if (box == null) {
             box = new BoxSimulation(context, new BoxStep(1, 1));
+            // The box's picture is its shown buffer; start it once so the buffer is there to keep from, and the coupling
+            // has a box to read. The coupling sets its parameters for the interval.
+            box.start(new float[1], new float[1], new float[1], new float[1], new float[1], new float[1],
+                    new float[3][1], new float[][] {{0}, {0}, {0}, {1}}, half(hull),
+                    new float[] {Boxes.BOX_SHAPE}, new float[] {1}, boxParams(EXCHANGE));
+            boxFeed = feeds.buffers(SLOTS, FeedKeeper.bytes(box.shownWords()), writer);
+            boxKeeper = FeedKeeper.beside(box.accelerator(), box.shown(), boxFeed);
         }
-        coupling = new Coupling(fluid, new Held(new CoupledBoxes(box, Physics::boxParams)), 0, EXCHANGE);
+        coupling = new ChainedCoupling(context, water, dt, cell, WATER, 1, box, Physics::boxParams, EXCHANGE);
         caustics = water.caustics(1, Caustics.MAP, Caustics.PHOTONS, Bubbles.CAP, Spray.CAP);
         waterFeed = feeds.buffers(SLOTS, FeedKeeper.bytes(caustics.words()), writer);
         waterKeeper = caustics.keeper(waterFeed);
         generations.put(++generation, waterFeed);
-        if (boxFeed == null) {
-            // The box's picture is its shown buffer; start it once so the buffer is there to keep from.
-            box.start(new float[1], new float[1], new float[1], new float[1], new float[1], new float[1],
-                    new float[3][1], new float[][] {{0}, {0}, {0}, {1}}, half(hull),
-                    new float[] {Boxes.BOX_SHAPE}, new float[] {1}, boxParams(coupling.interval()));
-            boxFeed = feeds.buffers(SLOTS, FeedKeeper.bytes(box.shownWords()), writer);
-            boxKeeper = FeedKeeper.beside(box.accelerator(), box.shown(), boxFeed);
-        }
         shown.send(new Shown(generation, waterFeed, boxFeed, n, caustics.map(), caustics.bubbles(), caustics.spray(),
                 WIDTH));
     }
@@ -567,6 +505,7 @@ public final class Physics implements AutoCloseable {
             caustics.close();
         }
         if (water != null) {
+            coupling.close();
             water.close();
             box.close();
             generations.values().forEach(Feed::close);

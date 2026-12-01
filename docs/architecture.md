@@ -73,8 +73,9 @@ is left.
 
 `vexelray-sim-physics-demo` (2026-11-18) is the first application of the two together: a box let go above still
 water. It has the same shape as each simulation's own demo. `Physics` is a component on a lane of its own, lent the
-compute queue and `Feeds`; it makes the water and the box on that queue, couples them with a `Coupling` every
-two milliseconds, and keeps the water's grid and the box's step in two device-written feeds once a world step. `Screen` is
+compute queue and `Feeds`; it makes the water and the box on that queue, couples them every two milliseconds with a
+`ChainedCoupling` (`Coupling`'s exchange kept on the device, one submission an exchange, the host waiting once a world
+step), and keeps the water's grid and the box's step in two device-written feeds once a world step. `Screen` is
 a `@View` with the panel and the readings: the box's height against where Archimedes puts it, the water's lift
 against its weight, the world's speed.
 

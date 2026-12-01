@@ -2,11 +2,13 @@ package dev.vexelray.sim.rigid.gui;
 
 import dev.supirvast.vastir.tools.Accelerator;
 import dev.supirvast.vastir.tools.Completion;
+import dev.supirvast.vastir.tools.DispatchSequence;
 import dev.supirvast.vastir.tools.GpuContext;
 import dev.supirvast.vastir.tools.PassRunner;
 import dev.supirvast.vastir.tools.ResidentBuffer;
 import dev.vexelray.sim.core.coupling.Load;
 import dev.vexelray.sim.core.coupling.Solid;
+import dev.vexelray.sim.core.gui.Recording;
 import dev.vexelray.sim.rigid.box.BoxDiagnostics;
 import dev.vexelray.sim.rigid.box.BoxStep;
 import dev.vexelray.sim.rigid.box.BoxStepper;
@@ -188,6 +190,54 @@ public final class BoxSimulation implements RigidSimulation {
         reported = true;
         return new SphereSimulation.StepReport(SOLVED, submissions[0], System.nanoTime() - start,
                 done[0].gpuNanos().orElse(0));
+    }
+
+    /**
+     * A lone box's step appended to {@code sequence}, another's, on {@code accelerator} of the same context: so a coupling
+     * records a fluid's part, its own kernels and the step as one submission ({@link Recording}). Each run of the sequence
+     * is a step; say so with {@link #stepped} once it has been submitted, so {@link #solid} reads where the step left the
+     * box.
+     *
+     * @throws IllegalStateException for boxes that may meet, whose step waits mid-way for their contacts
+     */
+    public void recordStep(Accelerator accelerator, DispatchSequence.Builder sequence) {
+        if (step.slots != 0) {
+            throw new IllegalStateException("boxes that may meet wait mid-step for their contacts; only a lone box's"
+                    + " step can be recorded whole");
+        }
+        Recording.append(accelerator, sequence, step.step(0), runner::resident, Boxes.WORKGROUP,
+                PassRunner.NO_SUBGROUP);
+    }
+
+    /** A step {@linkplain #recordStep recorded elsewhere} has been submitted: its report is the one to read. */
+    public void stepped() {
+        reported = true;
+    }
+
+    /** Waits for every step submitted so far, here or on another accelerator of the same context. */
+    public void finish() {
+        runner.finish();
+    }
+
+    /** {@code body}'s mass, in kilograms, as {@link #start} gave it. */
+    public double mass(int body) {
+        return 1 / inverseMass[body];
+    }
+
+    /** {@code body}'s moments of inertia about its own axes, in kilogram square metres ({@link Boxes#inertia}). */
+    public double[] moment(int body) {
+        return Boxes.inertia(shape[body], 1 / inverseMass[body], half[0][body], half[1][body], half[2][body]);
+    }
+
+    /**
+     * The resident buffer behind one of the step's buffers ({@link Boxes#STATE}'s fields, {@link Boxes#EXTERNAL}): for a
+     * kernel on the same device that reads where the boxes are, or writes what pushes them.
+     */
+    public ResidentBuffer resident(String name) {
+        if (!step.buffers().containsKey(name)) {
+            throw new IllegalArgumentException("no buffer named '" + name + "'; it has " + step.buffers().keySet());
+        }
+        return runner.resident(name);
     }
 
     /** The state as the last step's {@link Boxes#report} left it, read where it is, in {@link #state}'s shape. */

@@ -28,9 +28,11 @@ The two simulations are built and measured; their READMEs say how far. **The cou
 boundary contract is in sim-core (`Solid` and `Load`); the three-dimensional fluid takes a solid moved from outside and
 gives back its load, and the bodies take that load. `Coupling` in vexelray-sim-physics-core runs the exchange over
 `CoupledFluid` and `CoupledBodies`, which -gui meets with `CoupledWater` and `CoupledBoxes`. `FloatingBoxTest`
-(`-Pphysics`) floats a box at half the water's density within a fraction of a cell of where Archimedes puts it, and
-the coupled demo runs it live. What is left, among it namespaced buffers in SupirVast, more than one solid, and a
-two-dimensional fluid that takes one, is in [docs/TODO.md](docs/TODO.md). [docs/architecture.md](docs/architecture.md)
+(`-Pphysics`) floats a box at half the water's density within a fraction of a cell of where Archimedes puts it. The
+coupled demo runs the same exchange kept on the device: `ChainedCoupling` in -gui records the water's sum of its load,
+the box's step and two kernels of its own that hand each to the other as one submission, which `ChainedCouplingTest`
+holds to `Coupling`. What is left, among it more than one solid and a two-dimensional fluid that takes one, is in
+[docs/TODO.md](docs/TODO.md). [docs/architecture.md](docs/architecture.md)
 says why it is shaped this way.
 
 ## Running
